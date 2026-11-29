@@ -2,7 +2,7 @@ const express = require("express");
 const router = express.Router({ mergeParams: true });
 const eventController = require("../controllers/event.controller");
 const auth = require("../middlewares/auth");
-const { workspaceMember } = require("../middlewares/rbac");
+const { workspaceMember, requirePermission } = require("../middlewares/rbac");
 
 // Semua route memerlukan autentikasi + membership workspace
 router.use(auth);
@@ -11,20 +11,20 @@ router.use(auth);
 router.get("/", workspaceMember(), eventController.listEvents);
 router.post(
   "/",
-  workspaceMember("owner", "admin", "member"),
+  requirePermission("createEvent"),
   eventController.createEvent,
 );
 
-// ── Event detail ────────────────────────────────────
+// ── Event detail ────────────────────────────────
 router.get("/:eventId", workspaceMember(), eventController.getEvent);
 router.put(
   "/:eventId",
-  workspaceMember("owner", "admin", "member"),
+  requirePermission("manageEvents"),
   eventController.updateEvent,
 );
 router.delete(
   "/:eventId",
-  workspaceMember("owner", "admin", "member"),
+  requirePermission("manageEvents"),
   eventController.deleteEvent,
 );
 
@@ -32,7 +32,7 @@ router.delete(
 router.get("/:eventId/tasks", workspaceMember(), eventController.getEventTasks);
 router.post(
   "/:eventId/google-sheet",
-  workspaceMember("owner", "admin", "member"),
+  requirePermission("manageEvents"),
   eventController.createEventGoogleSpreadsheet
 );
 
@@ -40,4 +40,3 @@ router.post(
 router.use("/:eventId/sheets", require("./spreadsheet.routes"));
 
 module.exports = router;
-

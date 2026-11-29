@@ -2,26 +2,26 @@ const express = require("express");
 const router = express.Router({ mergeParams: true });
 const eventNoteController = require("../controllers/eventNote.controller");
 const auth = require("../middlewares/auth");
-const { workspaceMember } = require("../middlewares/rbac");
+const { workspaceMember, requirePermission } = require("../middlewares/rbac");
 
 router.use(auth);
 
 router.get("/", workspaceMember(), eventNoteController.listNotes);
 router.post(
   "/",
-  workspaceMember("owner", "admin", "member"),
+  requirePermission("manageEvents"),
   eventNoteController.createNote,
 );
 
 router.get("/:noteId", workspaceMember(), eventNoteController.getNote);
 router.put(
   "/:noteId",
-  workspaceMember("owner", "admin", "member"),
+  requirePermission("manageEvents"),
   eventNoteController.updateNote,
 );
 router.delete(
   "/:noteId",
-  workspaceMember("owner", "admin", "member"),
+  requirePermission("manageEvents"),
   eventNoteController.deleteNote,
 );
 

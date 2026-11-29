@@ -2,11 +2,11 @@ const express = require("express");
 const router = express.Router({ mergeParams: true });
 const whatsappController = require("../controllers/whatsapp.controller");
 const auth = require("../middlewares/auth");
-const { workspaceMember } = require("../middlewares/rbac");
+const { requirePermission } = require("../middlewares/rbac");
 
 // Semua endpoint admin WhatsApp butuh autentikasi global dan status owner di workspace
 router.use(auth);
-router.use(workspaceMember("owner"));
+router.use(requirePermission("manageIntegrations"));
 
 // GET /api/workspaces/:id/whatsapp/status
 router.get("/status", whatsappController.getStatus);
