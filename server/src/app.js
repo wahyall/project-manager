@@ -99,11 +99,13 @@ const eventPipelineRoutes = require("./routes/eventPipeline.routes");
 const pipelineTemplateRoutes = require("./routes/pipelineTemplate.routes");
 const embeddingRoutes = require("./routes/embedding.routes");
 const copilotkitRoutes = require("./routes/copilotkit.routes");
+const workspaceRoleRoutes = require("./routes/workspaceRole.routes");
 
 app.use("/api/auth", authRoutes);
 // Mount copilotkit before /api/workspaces so /api/workspaces/:id/copilotkit is matched first
 app.use("/api/workspaces/:id/copilotkit", copilotkitRoutes);
 app.use("/api/workspaces", workspaceRoutes);
+app.use("/api/workspaces/:id/roles", workspaceRoleRoutes);
 app.use("/api/users", userRoutes);
 app.use("/api/workspaces/:id/tasks", taskRoutes);
 app.use("/api/workspaces/:id/labels", labelRoutes);
