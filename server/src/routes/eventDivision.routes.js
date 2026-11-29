@@ -2,7 +2,7 @@ const express = require("express");
 const router = express.Router({ mergeParams: true });
 const divisionController = require("../controllers/eventDivision.controller");
 const auth = require("../middlewares/auth");
-const { workspaceMember } = require("../middlewares/rbac");
+const { workspaceMember, requirePermission } = require("../middlewares/rbac");
 
 router.use(auth);
 
@@ -10,43 +10,43 @@ router.use(auth);
 router.get("/", workspaceMember(), divisionController.listDivisions);
 router.post(
   "/",
-  workspaceMember("owner", "admin", "member"),
+  requirePermission("manageDivisions"),
   divisionController.createDivision,
 );
 
 // ── Division detail ─────────────────────────────────
 router.put(
   "/:divisionId",
-  workspaceMember("owner", "admin", "member"),
+  requirePermission("manageDivisions"),
   divisionController.updateDivision,
 );
 router.delete(
   "/:divisionId",
-  workspaceMember("owner", "admin", "member"),
+  requirePermission("manageDivisions"),
   divisionController.deleteDivision,
 );
 
 // ── Division members ────────────────────────────────
 router.post(
   "/:divisionId/members",
-  workspaceMember("owner", "admin", "member"),
+  requirePermission("manageDivisions"),
   divisionController.addMember,
 );
 router.put(
   "/:divisionId/members/:userId",
-  workspaceMember("owner", "admin", "member"),
+  requirePermission("manageDivisions"),
   divisionController.updateMemberRole,
 );
 router.delete(
   "/:divisionId/members/:userId",
-  workspaceMember("owner", "admin", "member"),
+  requirePermission("manageDivisions"),
   divisionController.removeMember,
 );
 
 // ── Move member between divisions ───────────────────
 router.post(
   "/:divisionId/members/:userId/move",
-  workspaceMember("owner", "admin", "member"),
+  requirePermission("manageDivisions"),
   divisionController.moveMember,
 );
 
