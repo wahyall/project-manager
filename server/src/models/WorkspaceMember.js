@@ -32,6 +32,13 @@ const workspaceMemberSchema = new mongoose.Schema(
       ref: "User",
       default: null,
     },
+    // ── Role dinamis (RBAC ala Discord) ──
+    // Role default (@everyone) TIDAK disimpan di sini — ia otomatis
+    // berlaku ke semua member saat resolusi permission dilakukan.
+    roles: {
+      type: [{ type: mongoose.Schema.Types.ObjectId, ref: "WorkspaceRole" }],
+      default: [],
+    },
   },
   {
     timestamps: true,
@@ -71,4 +78,3 @@ workspaceMemberSchema.statics.getRoleLevel = function (role) {
 
 module.exports = mongoose.model("WorkspaceMember", workspaceMemberSchema);
 module.exports.ROLES = ROLES;
-
