@@ -2,7 +2,7 @@ const express = require("express");
 const router = express.Router({ mergeParams: true });
 const taskController = require("../controllers/task.controller");
 const auth = require("../middlewares/auth");
-const { workspaceMember } = require("../middlewares/rbac");
+const { workspaceMember, requirePermission } = require("../middlewares/rbac");
 const { handleUpload } = require("../middlewares/upload");
 
 // Semua route memerlukan autentikasi + membership workspace
@@ -13,14 +13,14 @@ router.use(auth);
 router.get("/", workspaceMember(), taskController.listTasks);
 router.post(
   "/",
-  workspaceMember("owner", "admin", "member"),
+  requirePermission("createTask"),
   taskController.createTask,
 );
 
 // ── Bulk archive done ───────────────────────────────
 router.post(
   "/archive-done",
-  workspaceMember("owner", "admin", "member"),
+  requirePermission("manageTasks"),
   taskController.bulkArchiveDone,
 );
 
@@ -28,49 +28,49 @@ router.post(
 router.get("/:taskId", workspaceMember(), taskController.getTask);
 router.put(
   "/:taskId",
-  workspaceMember("owner", "admin", "member"),
+  requirePermission("manageTasks"),
   taskController.updateTask,
 );
 router.delete(
   "/:taskId",
-  workspaceMember("owner", "admin", "member"),
+  requirePermission("manageTasks"),
   taskController.deleteTask,
 );
 
 // ── Archive / Unarchive ─────────────────────────────
 router.post(
   "/:taskId/archive",
-  workspaceMember("owner", "admin", "member"),
+  requirePermission("manageTasks"),
   taskController.archiveTask,
 );
 router.post(
   "/:taskId/unarchive",
-  workspaceMember("owner", "admin", "member"),
+  requirePermission("manageTasks"),
   taskController.unarchiveTask,
 );
 
 // ── Watch / Unwatch ─────────────────────────────────
 router.post(
   "/:taskId/watch",
-  workspaceMember("owner", "admin", "member"),
+  requirePermission("viewTasks"),
   taskController.watchTask,
 );
 router.delete(
   "/:taskId/watch",
-  workspaceMember("owner", "admin", "member"),
+  requirePermission("viewTasks"),
   taskController.unwatchTask,
 );
 
 // ── Attachments ─────────────────────────────────────
 router.post(
   "/:taskId/attachments",
-  workspaceMember("owner", "admin", "member"),
+  requirePermission("manageTasks"),
   handleUpload,
   taskController.uploadAttachment,
 );
 router.delete(
   "/:taskId/attachments/:attachmentId",
-  workspaceMember("owner", "admin", "member"),
+  requirePermission("manageTasks"),
   taskController.deleteAttachment,
 );
 

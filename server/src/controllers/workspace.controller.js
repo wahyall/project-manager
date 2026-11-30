@@ -1,6 +1,7 @@
 const mongoose = require("mongoose");
 const Workspace = require("../models/Workspace");
 const WorkspaceMember = require("../models/WorkspaceMember");
+const WorkspaceRole = require("../models/WorkspaceRole");
 const WorkspaceInvitation = require("../models/WorkspaceInvitation");
 const User = require("../models/User");
 const emailService = require("../services/email.service");
@@ -9,6 +10,7 @@ const catchAsync = require("../utils/catchAsync");
 const ActivityLogService = require("../services/activityLog.service");
 const NotificationService = require("../services/notification.service");
 const EmbeddingService = require("../services/embedding.service");
+const rbacService = require("../services/rbac.service");
 
 // ──────────────────────────────────────────────
 // GET /api/workspaces — Daftar workspace user
@@ -45,7 +47,7 @@ exports.listWorkspaces = catchAsync(async (req, res) => {
 
   const memberCountMap = {};
   memberCounts.forEach((mc) => {
-    memberCountMap[mc._id.toString()] = mc.count;
+    memberCountMap[ mc._id.toString()] = mc.count;
   });
 
   const enriched = result.map((ws) => ({
@@ -97,6 +99,9 @@ exports.createWorkspace = catchAsync(async (req, res, next) => {
     joinedAt: new Date(),
   });
 
+  // Provisioning role default "@everyone" untuk RBAC dinamis
+  await WorkspaceRole.ensureDefaultRole(workspace._id);
+
   res.status(201).json({
     status: "success",
     data: {
@@ -111,6 +116,7 @@ exports.createWorkspace = catchAsync(async (req, res, next) => {
 exports.getWorkspace = catchAsync(async (req, res) => {
   const workspace = req.workspace; // dari RBAC middleware
   const memberCount = await WorkspaceMember.countMembers(workspace._id);
+  const rbac = req.rbac;
 
   res.status(200).json({
     status: "success",
@@ -119,6 +125,9 @@ exports.getWorkspace = catchAsync(async (req, res) => {
         ...workspace.toObject(),
         memberCount,
         role: req.workspaceMember.role,
+        // ── RBAC dinamis: role & permission efektif user ──
+        roles: rbacService.serializeRoles(rbac.roles),
+        permissions: rbacService.getEffectivePermissionList(rbac),
       },
     },
   });
@@ -250,6 +259,7 @@ exports.listMembers = catchAsync(async (req, res) => {
   const members = await WorkspaceMember.find({ workspaceId })
     .populate("userId", "name email avatar lastActiveAt")
     .populate("invitedBy", "name")
+    .populate("roles", "name color position isDefaultRole isSystem")
     .sort({ role: 1, joinedAt: 1 })
     .lean();
 
@@ -262,6 +272,17 @@ exports.listMembers = catchAsync(async (req, res) => {
     avatar: m.userId?.avatar,
     lastActiveAt: m.userId?.lastActiveAt,
     role: m.role,
+    // Role dinamis (di luar role default implisit @everyone)
+    roles: (m.roles || [])
+      .filter((r) => !r.isDefaultRole)
+      .sort((a, b) => (b.position ?? 0) - (a.position ?? 0))
+      .map((r) => ({
+        _id: r._id,
+        name: r.name,
+        color: r.color,
+        position: r.position,
+        isDefaultRole: r.isDefaultRole,
+      })),
     joinedAt: m.joinedAt,
     invitedBy: m.invitedBy?.name || null,
   }));

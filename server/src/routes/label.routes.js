@@ -2,7 +2,7 @@ const express = require("express");
 const router = express.Router({ mergeParams: true });
 const labelController = require("../controllers/label.controller");
 const auth = require("../middlewares/auth");
-const { workspaceMember } = require("../middlewares/rbac");
+const { workspaceMember, requirePermission } = require("../middlewares/rbac");
 
 // Semua route memerlukan autentikasi + membership workspace
 router.use(auth);
@@ -11,19 +11,19 @@ router.use(auth);
 router.get("/", workspaceMember(), labelController.listLabels);
 router.post(
   "/",
-  workspaceMember("owner", "admin", "member"),
+  requirePermission("createLabels"),
   labelController.createLabel,
 );
 
 // ── Update & Delete ─────────────────────────────────
 router.put(
   "/:labelId",
-  workspaceMember("owner", "admin", "member"),
+  requirePermission("createLabels"),
   labelController.updateLabel,
 );
 router.delete(
   "/:labelId",
-  workspaceMember("owner", "admin"),
+  requirePermission("manageLabels"),
   labelController.deleteLabel,
 );
 

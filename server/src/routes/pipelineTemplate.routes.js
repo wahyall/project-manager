@@ -2,7 +2,7 @@ const express = require("express");
 const router = express.Router({ mergeParams: true });
 const templateController = require("../controllers/pipelineTemplate.controller");
 const auth = require("../middlewares/auth");
-const { workspaceMember } = require("../middlewares/rbac");
+const { workspaceMember, requirePermission } = require("../middlewares/rbac");
 
 router.use(auth);
 
@@ -10,7 +10,7 @@ router.get("/", workspaceMember(), templateController.listTemplates);
 
 router.put(
   "/:templateId",
-  workspaceMember("owner", "admin", "member"),
+  requirePermission("manageEvents"),
   templateController.updateTemplate,
 );
 

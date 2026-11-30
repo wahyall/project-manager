@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/contexts/auth-context";
 import { useWorkspace } from "@/contexts/workspace-context";
@@ -40,6 +40,8 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  DropdownMenuCheckboxItem,
+  DropdownMenuLabel,
 } from "@/components/ui/dropdown-menu";
 import {
   Select,
@@ -74,6 +76,7 @@ import {
 import { toast } from "sonner";
 import { AvatarWithStatus } from "@/components/online-indicator";
 import { usePresence } from "@/hooks/use-presence";
+import { can } from "@/lib/permissions-catalog";
 
 const ROLE_CONFIG = {
   owner: {
@@ -102,17 +105,59 @@ const ROLE_CONFIG = {
   },
 };
 
-function MemberRow({ member, workspace, currentUserId, isAdminOrOwner, onAction, isOnline }) {
+function RoleChips({ member, max = 3 }) {
+  const roles = member.roles || [];
+  if (roles.length === 0) return null;
+  const shown = roles.slice(0, max);
+  const rest = roles.length - shown.length;
+  return (
+    <div className="flex items-center flex-wrap gap-1 mt-0.5">
+      {shown.map((r) => (
+        <Tooltip key={r._id}>
+          <TooltipTrigger asChild>
+            <span
+              className="inline-flex items-center gap-1 text-2xs font-medium px-1.5 py-0.5 rounded-md border border-border/60 bg-muted/30 cursor-default"
+            >
+              <span
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{ backgroundColor: r.color }}
+              />
+              <span className="max-w-24 truncate" style={{ color: r.color }}>
+                {r.name}
+              </span>
+            </span>
+          </TooltipTrigger>
+          <TooltipContent className="text-xs">Role · {r.name}</TooltipContent>
+        </Tooltip>
+      ))}
+      {rest > 0 && (
+        <span className="text-2xs text-muted-foreground px-1">+{rest} lagi</span>
+      )}
+    </div>
+  );
+}
+
+function MemberRow({
+  member,
+  workspace,
+  currentUserId,
+  allRoles,
+  onAction,
+  onToggleRole,
+  isOnline,
+}) {
   const isCurrentUser = member.userId === currentUserId;
   const isOwner = member.role === "owner";
+  const canManageMemberPerm = can(workspace, "manageMembers");
+  const canManageRolesPerm = can(workspace, "manageRoles");
   const canManage =
-    isAdminOrOwner &&
+    (canManageMemberPerm || canManageRolesPerm) &&
     !isCurrentUser &&
-    !isOwner &&
-    (workspace.role === "owner" || member.role !== "admin");
+    !isOwner;
 
-  const roleConfig = ROLE_CONFIG[member.role] || ROLE_CONFIG.member;
+  const roleConfig = ROLE_CONFIG[ member.role] || ROLE_CONFIG.member;
   const RoleIcon = roleConfig.icon;
+  const memberRoleIds = (member.roles || []).map((r) => r._id);
 
   return (
     <div className="flex items-center gap-3 py-3 px-3 rounded-xl hover:bg-muted/40 transition-colors group">
@@ -148,6 +193,8 @@ function MemberRow({ member, workspace, currentUserId, isAdminOrOwner, onAction,
         <span className="text-xs text-muted-foreground truncate block">
           {member.email}
         </span>
+        {/* Chip role dinamis (ala Discord) */}
+        <RoleChips member={member} />
       </div>
 
       {/* Role badge */}
@@ -171,34 +218,65 @@ function MemberRow({ member, workspace, currentUserId, isAdminOrOwner, onAction,
               <MoreVertical className="h-4 w-4" />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-48 rounded-xl shadow-lg">
+          <DropdownMenuContent align="end" className="w-56 rounded-xl shadow-lg">
             {canManage && (
               <>
-                <DropdownMenuItem
-                  onClick={() => onAction("changeRole", member, "admin")}
-                  disabled={member.role === "admin"}
-                  className="rounded-lg text-xs"
-                >
-                  <ShieldCheck className="h-4 w-4 mr-2 text-blue-500" />
-                  Jadikan Admin
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onClick={() => onAction("changeRole", member, "member")}
-                  disabled={member.role === "member"}
-                  className="rounded-lg text-xs"
-                >
-                  <Shield className="h-4 w-4 mr-2 text-emerald-500" />
-                  Jadikan Member
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onClick={() => onAction("changeRole", member, "guest")}
-                  disabled={member.role === "guest"}
-                  className="rounded-lg text-xs"
-                >
-                  <Shield className="h-4 w-4 mr-2 text-muted-foreground" />
-                  Jadikan Guest
-                </DropdownMenuItem>
-                {workspace.role === "owner" && (
+                {allRoles.length > 0 && (
+                  <>
+                    <DropdownMenuLabel className="text-2xs font-semibold text-muted-foreground px-2">
+                      ROLE
+                    </DropdownMenuLabel>
+                    {allRoles.map((r) => (
+                      <DropdownMenuCheckboxItem
+                        key={r._id}
+                        checked={memberRoleIds.includes(r._id)}
+                        onCheckedChange={() =>
+                          onToggleRole(member, r)
+                        }
+                        className="text-xs rounded-lg"
+                        onSelect={(e) => e.preventDefault()}
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full mr-1.5 shrink-0"
+                          style={{ backgroundColor: r.color }}
+                        />
+                        <span className="truncate" style={{ color: r.color }}>
+                          {r.name}
+                        </span>
+                      </DropdownMenuCheckboxItem>
+                    ))}
+                    <DropdownMenuSeparator />
+                  </>
+                )}
+                {canManageMemberPerm && (
+                  <>
+                    <DropdownMenuItem
+                      onClick={() => onAction("changeRole", member, "admin")}
+                      disabled={member.role === "admin"}
+                      className="rounded-lg text-xs"
+                    >
+                      <ShieldCheck className="h-4 w-4 mr-2 text-blue-500" />
+                      Jadikan Admin
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onClick={() => onAction("changeRole", member, "member")}
+                      disabled={member.role === "member"}
+                      className="rounded-lg text-xs"
+                    >
+                      <Shield className="h-4 w-4 mr-2 text-emerald-500" />
+                      Jadikan Member
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onClick={() => onAction("changeRole", member, "guest")}
+                      disabled={member.role === "guest"}
+                      className="rounded-lg text-xs"
+                    >
+                      <Shield className="h-4 w-4 mr-2 text-muted-foreground" />
+                      Jadikan Guest
+                    </DropdownMenuItem>
+                  </>
+                )}
+                {can(workspace, "transferOwnership") && (
                   <>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem
@@ -210,14 +288,18 @@ function MemberRow({ member, workspace, currentUserId, isAdminOrOwner, onAction,
                     </DropdownMenuItem>
                   </>
                 )}
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  className="rounded-lg text-xs text-destructive focus:text-destructive"
-                  onClick={() => onAction("remove", member)}
-                >
-                  <UserMinus className="h-4 w-4 mr-2" />
-                  Keluarkan
-                </DropdownMenuItem>
+                {canManageMemberPerm && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      className="rounded-lg text-xs text-destructive focus:text-destructive"
+                      onClick={() => onAction("remove", member)}
+                    >
+                      <UserMinus className="h-4 w-4 mr-2" />
+                      Keluarkan
+                    </DropdownMenuItem>
+                  </>
+                )}
               </>
             )}
             {isCurrentUser && !isOwner && (
@@ -240,7 +322,7 @@ function InviteDialog({ workspace, open, onOpenChange }) {
   const { inviteMembers, regenerateInviteLink } = useWorkspace();
   const [emails, setEmails] = useState("");
   const [role, setRole] = useState("member");
-  const [message, setMessage] = useState("");
+  const [ message, setMessage] = useState("");
   const [sending, setSending] = useState(false);
   const [inviteLink, setInviteLink] = useState(
     `${typeof window !== "undefined" ? window.location.origin : ""}/workspaces/join/${workspace.inviteCode}`,
@@ -462,16 +544,19 @@ function InviteDialog({ workspace, open, onOpenChange }) {
   );
 }
 
-export default function MembersTab({ workspace, isAdminOrOwner }) {
+export default function MembersTab({ workspace }) {
   const { user } = useAuth();
   const {
     members,
     membersLoading,
     fetchMembers,
+    roles,
+    fetchRoles,
     changeMemberRole,
     removeMember,
     leaveWorkspace,
     transferOwnership,
+    setMemberRoles,
   } = useWorkspace();
   const router = useRouter();
   const { isUserOnline } = usePresence(workspace._id);
@@ -483,13 +568,44 @@ export default function MembersTab({ workspace, isAdminOrOwner }) {
 
   useEffect(() => {
     fetchMembers(workspace._id);
-  }, [workspace._id, fetchMembers]);
+    fetchRoles(workspace._id);
+  }, [workspace._id, fetchMembers, fetchRoles]);
+
+  const customRoles = useMemo(
+    () => roles.filter((r) => !r.isDefaultRole),
+    [roles],
+  );
+
+  // Toggle role untuk satu member (ala Discord: checklist di menu member)
+  const handleToggleRole = useCallback(
+    async (member, role) => {
+      const current = (member.roles || []).map((r) => r._id);
+      const next = current.includes(role._id)
+        ? current.filter((id) => id !== role._id)
+        : [...current, role._id];
+      try {
+        await setMemberRoles(workspace._id, member.userId, next);
+        toast.success(
+          next.includes(role._id)
+            ? `Role "${role.name}" diberikan ke ${member.name}`
+            : `Role "${role.name}" dicabut dari ${member.name}`,
+        );
+      } catch (error) {
+        toast.error(
+          error.response?.data?.message || "Gagal mengubah role member",
+        );
+      }
+    },
+    [workspace._id, setMemberRoles],
+  );
 
   const filteredMembers = members.filter(
     (m) =>
       m.name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
       m.email?.toLowerCase().includes(searchQuery.toLowerCase()),
   );
+
+  const canInvite = can(workspace, "inviteMembers");
 
   const handleAction = useCallback(
     (action, member, extra) => {
@@ -592,7 +708,7 @@ export default function MembersTab({ workspace, isAdminOrOwner }) {
                 </CardDescription>
               </div>
             </div>
-            {isAdminOrOwner && (
+            {canInvite && (
               <Button
                 className="gap-2 shrink-0 rounded-xl h-9 text-xs shadow-xs"
                 onClick={() => setInviteOpen(true)}
@@ -638,8 +754,9 @@ export default function MembersTab({ workspace, isAdminOrOwner }) {
                   member={member}
                   workspace={workspace}
                   currentUserId={user?._id}
-                  isAdminOrOwner={isAdminOrOwner}
+                  allRoles={customRoles}
                   onAction={handleAction}
+                  onToggleRole={handleToggleRole}
                   isOnline={isUserOnline(member.userId)}
                 />
               ))}

@@ -2,12 +2,16 @@ const express = require("express");
 const router = express.Router();
 const workspaceController = require("../controllers/workspace.controller");
 const auth = require("../middlewares/auth");
-const { workspaceMember, canManageMember } = require("../middlewares/rbac");
+const {
+  workspaceMember,
+  requirePermission,
+  canManageMember,
+} = require("../middlewares/rbac");
 
 // Semua route memerlukan autentikasi
 router.use(auth);
 
-// ── Workspace CRUD ──────────────────────────────────────
+// ── Workspace CRUD ──────────────────────────────────
 router.get("/", workspaceController.listWorkspaces);
 router.post("/", workspaceController.createWorkspace);
 
@@ -15,32 +19,32 @@ router.post("/", workspaceController.createWorkspace);
 router.post("/join/invite", workspaceController.joinViaInvitation);
 router.post("/join/:inviteCode", workspaceController.joinViaLink);
 
-// ── Workspace detail & update ───────────────────────────
+// ── Workspace detail & update ───────────────────────
 router.get("/:id", workspaceMember(), workspaceController.getWorkspace);
 router.put(
   "/:id",
-  workspaceMember("owner", "admin"),
+  requirePermission("manageWorkspace"),
   workspaceController.updateWorkspace,
 );
 router.delete(
   "/:id",
-  workspaceMember("owner"),
+  requirePermission("deleteWorkspace"),
   workspaceController.deleteWorkspace,
 );
 
-// ── Archive / Unarchive ─────────────────────────────────
+// ── Archive / Unarchive ─────────────────────────
 router.post(
   "/:id/archive",
-  workspaceMember("owner", "admin"),
+  requirePermission("archiveWorkspace"),
   workspaceController.archiveWorkspace,
 );
 router.post(
   "/:id/unarchive",
-  workspaceMember("owner", "admin"),
+  requirePermission("archiveWorkspace"),
   workspaceController.unarchiveWorkspace,
 );
 
-// ── Members ─────────────────────────────────────────────
+// ── Members ─────────────────────────────
 router.get(
   "/:id/members/search",
   workspaceMember(),
@@ -48,19 +52,19 @@ router.get(
 );
 router.get("/:id/members", workspaceMember(), workspaceController.listMembers);
 
-// ── Invite ──────────────────────────────────────────────
+// ── Invite ──────────────────────────
 router.post(
   "/:id/invite",
-  workspaceMember("owner", "admin"),
+  requirePermission("inviteMembers"),
   workspaceController.inviteMembers,
 );
 router.post(
   "/:id/invite-link/regenerate",
-  workspaceMember("owner", "admin"),
+  requirePermission("inviteMembers"),
   workspaceController.regenerateInviteLink,
 );
 
-// ── Member profile & stats ───────────────────────────────
+// ── Member profile & stats ───────────────────────
 router.get(
   "/:id/members/:userId/profile",
   workspaceMember(),
@@ -72,21 +76,21 @@ router.get(
   workspaceController.getMemberStats,
 );
 
-// ── Member management ───────────────────────────────────
+// ── Member management ───────────────────────
 router.put(
   "/:id/members/:userId/role",
-  workspaceMember("owner", "admin"),
+  requirePermission("manageMembers"),
   canManageMember,
   workspaceController.changeMemberRole,
 );
 router.delete(
   "/:id/members/:userId",
-  workspaceMember("owner", "admin"),
+  requirePermission("manageMembers"),
   canManageMember,
   workspaceController.removeMember,
 );
 
-// ── Leave & Transfer ────────────────────────────────────
+// ── Leave & Transfer ────────────────────────────
 router.post(
   "/:id/leave",
   workspaceMember(),
@@ -94,7 +98,7 @@ router.post(
 );
 router.post(
   "/:id/transfer-ownership",
-  workspaceMember("owner"),
+  requirePermission("transferOwnership"),
   workspaceController.transferOwnership,
 );
 
