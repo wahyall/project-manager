@@ -4,6 +4,20 @@ export const ADMIN_ROLES = ["owner", "admin"];
 
 export const isWorkspaceAdmin = (role) => ADMIN_ROLES.includes(role);
 
+/**
+ * Cek permission dinamis (RBAC ala Discord) — workspace aktif kini membawa
+ * `permissions` (array permission efektif dari server).
+ * Owner selalu lolos; "administrator" mem-bypass semuanya.
+ */
+export const hasPermission = (workspace, key) => {
+  if (!workspace) return false;
+  if (workspace.role === "owner") return true;
+  const perms = workspace.permissions;
+  if (!Array.isArray(perms)) return false;
+  if (perms.includes("administrator")) return true;
+  return perms.includes(key);
+};
+
 export const getMemberUserId = (m) =>
   (m?.userId?._id || m?.userId)?.toString?.() || String(m?.userId || "");
 
@@ -27,11 +41,17 @@ export const getLeaderDivisionIds = (divisions = [], userId) =>
 
 /**
  * Cek apakah user boleh membuat task baru.
- * - Owner & Admin: selalu boleh.
- * - Ketua Divisi: boleh jika memimpin setidaknya 1 divisi.
- * - Member biasa: tidak boleh.
+ * Prioritas: permission dinamis (createTask) → role lama → ketua divisi.
  */
-export const canCreateTask = ({ role, divisions = [], userId }) => {
+export const canCreateTask = ({
+  workspace,
+  role,
+  divisions = [],
+  userId,
+}) => {
+  if (workspace && Array.isArray(workspace.permissions)) {
+    return hasPermission(workspace, "createTask");
+  }
   if (isWorkspaceAdmin(role)) return true;
   const leaders = getLeaderDivisionIds(divisions, userId);
   return leaders.length > 0;
@@ -40,7 +60,16 @@ export const canCreateTask = ({ role, divisions = [], userId }) => {
 /**
  * Cek apakah user boleh mengelola penuh (edit data lengkap / hapus) task tertentu.
  */
-export const canManageTask = ({ task, role, divisions = [], userId }) => {
+export const canManageTask = ({
+  task,
+  workspace,
+  role,
+  divisions = [],
+  userId,
+}) => {
+  if (workspace && Array.isArray(workspace.permissions)) {
+    return hasPermission(workspace, "manageTasks");
+  }
   if (isWorkspaceAdmin(role)) return true;
   if (!task || !userId) return false;
 
@@ -59,7 +88,15 @@ export const canManageTask = ({ task, role, divisions = [], userId }) => {
 /**
  * Cek apakah user boleh membuat event baru.
  */
-export const canCreateEvent = ({ role, divisions = [], userId }) => {
+export const canCreateEvent = ({
+  workspace,
+  role,
+  divisions = [],
+  userId,
+}) => {
+  if (workspace && Array.isArray(workspace.permissions)) {
+    return hasPermission(workspace, "createEvent");
+  }
   if (isWorkspaceAdmin(role)) return true;
   const leaders = getLeaderDivisionIds(divisions, userId);
   return leaders.length > 0;
@@ -68,7 +105,16 @@ export const canCreateEvent = ({ role, divisions = [], userId }) => {
 /**
  * Cek apakah user boleh mengelola penuh (edit data lengkap / hapus) event tertentu.
  */
-export const canManageEvent = ({ event, role, divisions = [], userId }) => {
+export const canManageEvent = ({
+  event,
+  workspace,
+  role,
+  divisions = [],
+  userId,
+}) => {
+  if (workspace && Array.isArray(workspace.permissions)) {
+    return hasPermission(workspace, "manageEvents");
+  }
   if (isWorkspaceAdmin(role)) return true;
   if (!event || !userId) return false;
 
@@ -80,4 +126,3 @@ export const canManageEvent = ({ event, role, divisions = [], userId }) => {
 
   return leaders.includes(eventDivId);
 };
-

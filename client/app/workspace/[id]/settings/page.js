@@ -3,11 +3,13 @@
 import { use } from "react";
 import { useWorkspace } from "@/contexts/workspace-context";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Settings, Users, Columns3, Tags, Sparkles } from "lucide-react";
+import { Settings, Users, Columns3, Tags, Sparkles, Shield } from "lucide-react";
 import GeneralTab from "./general-tab";
 import MembersTab from "./members-tab";
 import KanbanTab from "./kanban-tab";
 import LabelsTab from "./labels-tab";
+import RolesTab from "./roles-tab";
+import { can } from "@/lib/permissions-catalog";
 
 export default function WorkspaceSettingsPage({ params }) {
   const { id } = use(params);
@@ -15,8 +17,7 @@ export default function WorkspaceSettingsPage({ params }) {
 
   if (!currentWorkspace) return null;
 
-  const isAdminOrOwner =
-    currentWorkspace.role === "owner" || currentWorkspace.role === "admin";
+  const isAdminOrOwner = can(currentWorkspace, "manageWorkspace");
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-5xl mx-auto">
@@ -63,6 +64,13 @@ export default function WorkspaceSettingsPage({ params }) {
               <span>Member</span>
             </TabsTrigger>
             <TabsTrigger
+              value="roles"
+              className="gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs"
+            >
+              <Shield className="h-4 w-4" />
+              <span>Role</span>
+            </TabsTrigger>
+            <TabsTrigger
               value="labels"
               className="gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs"
             >
@@ -89,10 +97,11 @@ export default function WorkspaceSettingsPage({ params }) {
         </TabsContent>
 
         <TabsContent value="members" className="mt-0 focus-visible:outline-none">
-          <MembersTab
-            workspace={currentWorkspace}
-            isAdminOrOwner={isAdminOrOwner}
-          />
+          <MembersTab workspace={currentWorkspace} />
+        </TabsContent>
+
+        <TabsContent value="roles" className="mt-0 focus-visible:outline-none">
+          <RolesTab workspace={currentWorkspace} />
         </TabsContent>
 
         <TabsContent value="labels" className="mt-0 focus-visible:outline-none">
