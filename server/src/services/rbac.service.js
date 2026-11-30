@@ -68,14 +68,14 @@ const resolveMemberContext = async (workspace, membership) => {
   }
 
   // Preset legacy — menjaga perilaku lama untuk data yang belum termigrasi
-  const legacyPreset = LEGACY_PRESETSString(membership.role)] || [];
+  const legacyPreset = LEGACY_PRESETS[ membership.role] || [];
   legacyPreset.forEach((p) => permissions.add(p));
 
   const hasAdministrator = permissions.has("administrator");
 
   // Hierarki: kekuatan efektif = max(power role lama, posisi role tertinggi)
   // Owner = tak terbatas.
-  let power = LEGACY_POWERString(membership.role)] ?? 0;
+  let power = LEGACY_POWER[ membership.role] ?? 0;
   let topPosition = null;
   if (isOwner) {
     power = Infinity;
