@@ -312,8 +312,7 @@ exports.inviteMembers = catchAsync(async (req, res, next) => {
   const emailList = Array.isArray(emails)
     ? emails
     : emails
-        .split(/[,
-]+/)
+        .split(/[,\n]+/)
         .map((e) => e.trim().toLowerCase())
         .filter((e) => e);
 
