@@ -47,7 +47,7 @@ exports.listWorkspaces = catchAsync(async (req, res) => {
 
   const memberCountMap = {};
   memberCounts.forEach((mc) => {
-    memberCountMapc._id.toString()] = mc.count;
+    memberCountMapmc._id.toString()] = mc.count;
   });
 
   const enriched = result.map((ws) => ({
@@ -312,8 +312,7 @@ exports.inviteMembers = catchAsync(async (req, res, next) => {
   const emailList = Array.isArray(emails)
     ? emails
     : emails
-        .split(/[,
-]+/)
+        .split(/[,\n]+/)
         .map((e) => e.trim().toLowerCase())
         .filter((e) => e);
 
