@@ -16,9 +16,12 @@ export function WorkspaceProvider({ children }) {
   const { user } = useAuth();
   const [workspaces, setWorkspaces] = useState({ active: [], archived: [] });
   const [currentWorkspace, setCurrentWorkspaceState] = useState(null);
-  const [members, setMembers] = useState([]);
+  const [ members, setMembers] = useState([]);
+  const [roles, setRoles] = useState([]);
+  const [rolesMeta, setRolesMeta] = useState(null);
   const [loading, setLoading] = useState(false);
-  const [membersLoading, setMembersLoading] = useState(false);
+  const [ membersLoading, setMembersLoading] = useState(false);
+  const [rolesLoading, setRolesLoading] = useState(false);
 
   // Fetch all workspaces
   const fetchWorkspaces = useCallback(async () => {
@@ -208,6 +211,76 @@ export function WorkspaceProvider({ children }) {
     [fetchMembers, setCurrentWorkspace],
   );
 
+  // ── Role dinamis (RBAC ala Discord) ─────────────────────
+  const fetchRoles = useCallback(async (workspaceId) => {
+    if (!workspaceId) return [];
+    setRolesLoading(true);
+    try {
+      const { data } = await api.get(`/workspaces/${workspaceId}/roles`);
+      setRoles(data.data.roles);
+      setRolesMeta(data.data.meta);
+      return data.data;
+    } catch (error) {
+      console.error("Failed to fetch roles:", error);
+      return [];
+    } finally {
+      setRolesLoading(false);
+    }
+  }, []);
+
+  const createRole = useCallback(async (workspaceId, roleData) => {
+    const { data } = await api.post(
+      `/workspaces/${workspaceId}/roles`,
+      roleData,
+    );
+    await fetchRoles(workspaceId);
+    return data.data.role;
+  }, [fetchRoles]);
+
+  const updateRole = useCallback(
+    async (workspaceId, roleId, updates) => {
+      const { data } = await api.put(
+        `/workspaces/${workspaceId}/roles/${roleId}`,
+        updates,
+      );
+      await fetchRoles(workspaceId);
+      return data.data.role;
+    },
+    [fetchRoles],
+  );
+
+  const deleteRole = useCallback(
+    async (workspaceId, roleId) => {
+      await api.delete(`/workspaces/${workspaceId}/roles/${roleId}`);
+      await fetchRoles(workspaceId);
+      await fetchMembers(workspaceId);
+    },
+    [fetchRoles, fetchMembers],
+  );
+
+  const reorderRoles = useCallback(
+    async (workspaceId, order) => {
+      const { data } = await api.put(
+        `/workspaces/${workspaceId}/roles/reorder`,
+        { order },
+      );
+      setRoles(data.data.roles);
+      return data.data.roles;
+    },
+  );
+
+  const setMemberRoles = useCallback(
+    async (workspaceId, userId, roleIds) => {
+      const { data } = await api.put(
+        `/workspaces/${workspaceId}/roles/members/${userId}`,
+        { roles: roleIds },
+      );
+      await fetchMembers(workspaceId);
+      return data.data.member;
+    },
+    [fetchMembers],
+  );
+
   // Auto-fetch workspaces when user is available
   useEffect(() => {
     if (user) {
@@ -224,8 +297,11 @@ export function WorkspaceProvider({ children }) {
         workspaces,
         currentWorkspace,
         members,
+        roles,
+        rolesMeta,
         loading,
         membersLoading,
+        rolesLoading,
         fetchWorkspaces,
         fetchWorkspace,
         setCurrentWorkspace,
@@ -241,6 +317,12 @@ export function WorkspaceProvider({ children }) {
         removeMember,
         leaveWorkspace,
         transferOwnership,
+        fetchRoles,
+        createRole,
+        updateRole,
+        deleteRole,
+        reorderRoles,
+        setMemberRoles,
       }}
     >
       {children}
@@ -255,4 +337,3 @@ export function useWorkspace() {
   }
   return context;
 }
-
