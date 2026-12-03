@@ -107,6 +107,7 @@ export function TabDetail({
   allDivisions = [],
   currentUserId,
   memberRole = "member",
+  memberWorkspace = null,
   onUpdate,
   onWatch,
   onUnwatch,
@@ -231,11 +232,12 @@ export function TabDetail({
   const canManage = useMemo(() => {
     return canManageTask({
       task,
+      workspace: memberWorkspace,
       role: memberRole,
       divisions: allDivisions?.length ? allDivisions : divisions,
       userId: currentUserId,
     });
-  }, [task, memberRole, allDivisions, divisions, currentUserId]);
+  }, [task, memberWorkspace, memberRole, allDivisions, divisions, currentUserId]);
 
   // Current assignee IDs
   const assigneeIds = (task.assignees || []).map((a) =>

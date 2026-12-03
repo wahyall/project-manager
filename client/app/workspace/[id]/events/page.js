@@ -45,6 +45,7 @@ export default function EventsPage({ params }) {
 
   // ── RBAC: Hanya owner, admin, dan ketua divisi yang bisa buat event ──
   const userCanCreateEvent = canCreateEvent({
+    workspace: currentWorkspace,
     role: currentWorkspace?.role,
     divisions: scope.divisions,
     userId: user?._id,

@@ -4,6 +4,7 @@ import { use, useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { useWorkspace } from "@/contexts/workspace-context";
 import { useAuth } from "@/contexts/auth-context";
+import { can } from "@/lib/permissions-catalog";
 import { useIdeas } from "@/hooks/use-ideas";
 import { IdeaStatusBadge } from "@/components/ideas/idea-status-badge";
 import { IdeaVoteButton } from "@/components/ideas/idea-vote-button";
@@ -135,7 +136,7 @@ export default function IdeaDetailPage({ params }) {
 
   const canManage =
     idea.createdBy?._id === user?._id ||
-    ["owner", "admin"].includes(currentWorkspace.role);
+    can(currentWorkspace, "manageIdeas");
 
   return (
     <div className="mx-auto max-w-5xl space-y-6 p-4 sm:p-6 lg:p-8 pb-24 md:pb-8">

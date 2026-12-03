@@ -5,6 +5,7 @@ import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
 import { useAuth } from "@/contexts/auth-context";
 import { useWorkspace } from "@/contexts/workspace-context";
+import { can } from "@/lib/permissions-catalog";
 import { useWorkspaceDivisions } from "@/hooks/use-workspace-divisions";
 import {
   Sidebar,
@@ -256,8 +257,8 @@ export function AppSidebar({ workspaceId, workspace, ...props }) {
   const { divisions } = useWorkspaceDivisions(workspaceId);
 
   const canAccessBM = useMemo(() => {
-    const role = workspace?.role || currentWorkspace?.role;
-    if (role === "owner" || role === "admin") return true;
+    const ws = workspace || currentWorkspace;
+    if (can(ws, "manageDivisionFinance")) return true;
     if (!user || !divisions) return false;
     const uid = user._id?.toString() || user.id?.toString();
     const bmDiv = divisions.find(

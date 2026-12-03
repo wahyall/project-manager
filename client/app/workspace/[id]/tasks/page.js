@@ -56,6 +56,7 @@ export default function TasksPage({ params }) {
 
   // ── RBAC: Hanya owner, admin, dan ketua divisi yang bisa buat task ──
   const userCanCreateTask = canCreateTask({
+    workspace: currentWorkspace,
     role: currentWorkspace?.role,
     divisions: scope.divisions,
     userId: user?._id,
@@ -891,6 +892,7 @@ export default function TasksPage({ params }) {
         allDivisions={scope.divisions}
         currentUserId={user?._id}
         memberRole={currentWorkspace?.role}
+        memberWorkspace={currentWorkspace}
         onUpdate={handleUpdateTask}
         onDelete={handleDeleteTask}
         onArchive={handleArchiveTask}

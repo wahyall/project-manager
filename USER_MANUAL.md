@@ -67,6 +67,26 @@ Jika Anda adalah *Admin* atau *Pembuat* ruang kerja:
    - **Member (Anggota Biasa):** Bisa membuat dan mengerjakan tugas, tapi tidak bisa mengubah pengaturan ruang kerja.
    - **Guest (Tamu):** Hanya bisa melihat (Read-only). Tamu tidak bisa mengedit data, tidak bisa menghapus, dan tidak bisa berkomentar. Sangat cocok untuk klien atau atasan yang hanya ingin memantau.
 
+### Mengelola Role Kustom (Fitur baru ala Discord)
+Selain peran dasar di atas, workspace Anda kini memiliki **role kustom yang sepenuhnya dinamis** — dibuat, diwarnai, dan diatur sendiri oleh tim Anda, mirip seperti mengelola role di Discord.
+
+**Cara membukanya:** Buka **Pengaturan Workspace** → tab **Role**.
+
+Hal yang bisa Anda lakukan di sana:
+- **Buat role baru** sesuka hati: *Moderator*, *Ketua Divisi*, *Tim Acara*, *Bendahara*, dan seterusnya.
+- **Beri warna** pada setiap role. Warna ini akan muncul sebagai "chip" kecil berwarna di bawah nama anggota, jadi siapa pun bisa langsung mengenali status seseorang.
+- **Atur permission per role secara granular**: ada lebih dari 30 permission yang dikelompokkan (Task, Event, Ide, Divisi, Keuangan, dll). Contoh: role *Bendahara* boleh mengelola kas divisi tapi tidak boleh menghapus event; role *Tim Acara* boleh membuat event tapi tidak boleh mengundang anggota.
+- **Susun urutan hierarki** role dengan tombol naik/turun (mirip mengurutkan role di Discord). Role yang berada di atas tidak bisa diubah oleh role yang berada di bawahnya.
+
+**Pahami 3 aturan mainnya (sama seperti Discord):**
+1. **Role `@everyone`** adalah role dasar yang otomatis dimiliki semua anggota. Permission yang Anda set di sini berlaku untuk semua orang.
+2. **Permission dijumlahkan (gabungan/union).** Kalau seseorang punya 2 role, ia mendapat semua permission dari kedua role tersebut sekaligus.
+3. **Permission "Administrator"** (ditandai merah) membuat pemiliknya membypass semua permission — gunakan dengan hati-hati.
+
+**Member bisa punya beberapa role sekaligus.** Caranya: buka tab **Member** → klik menu titik tiga di sebelah nama anggota → beri/lepas centang pada role yang diinginkan.
+
+**Kompatibel dengan peran lama:** Member lama (Owner/Admin/Member/Guest) tetap punya semua kemampuan seperti sebelumnya tanpa perlu pengaturan ulang. Role kustom hanya "menambah" kemampuan di atasnya — sehingga aman dicoba kapan saja.
+
 ---
 
 ## 4. Mengelola Event (Acara) & Spreadsheet Excel Pintar

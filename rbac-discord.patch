@@ -1,0 +1,4266 @@
+From b2ba28eaacb8d0a2f3e23ea0f35e90780164a121 Mon Sep 17 00:00:00 2001
+From: Z User <z@container>
+Date: Mon, 30 Nov 2026 01:14:12 +0000
+Subject: [PATCH] feat(rbac): dynamic Discord-style role-based access control
+
+- WorkspaceRole model: custom roles (name, color, hierarchy position, granular permissions)
+- Permission catalog (33 permissions, 8 categories) shared server/client
+- rbac.service: permission resolution = union of @everyone + assigned roles + legacy presets
+- requirePermission middleware + Discord-style hierarchy guards
+- /api/workspaces/:id/roles API: CRUD, reorder, assign member roles
+- All feature routes migrated from legacy role guards to permission guards
+- Client: Discord-style Roles tab (role list, color picker, permission toggles, reorder), role chips + assignment on members tab
+- USER_MANUAL: dokumentasi fitur untuk pengguna
+---
+ USER_MANUAL.md                                |  20 +
+ .../app/workspace/[id]/admin/whatsapp/page.js |   5 +-
+ .../workspace/[id]/events/[eventId]/page.js   |   1 +
+ client/app/workspace/[id]/events/page.js      |   1 +
+ .../app/workspace/[id]/ideas/[ideaId]/page.js |   3 +-
+ .../workspace/[id]/settings/members-tab.js    | 207 +++--
+ client/app/workspace/[id]/settings/page.js    |  23 +-
+ .../app/workspace/[id]/settings/roles-tab.js  | 735 ++++++++++++++++++
+ client/app/workspace/[id]/tasks/page.js       |   2 +
+ client/components/app-sidebar.js              |   5 +-
+ .../components/events/event-pipeline-tab.js   |   1 +
+ client/components/kanban/tab-detail.js        |   4 +-
+ client/components/kanban/task-detail-panel.js |   3 +
+ client/contexts/workspace-context.js          |  86 +-
+ client/lib/permissions-catalog.js             | 265 +++++++
+ client/lib/permissions.js                     |  61 +-
+ server/src/app.js                             |   2 +
+ server/src/config/permissions.js              | 348 +++++++++
+ server/src/controllers/role.controller.js     | 525 +++++++++++++
+ .../src/controllers/workspace.controller.js   |  23 +-
+ server/src/middlewares/rbac.js                | 161 +++-
+ server/src/models/WorkspaceMember.js          |   7 +
+ server/src/models/WorkspaceRole.js            | 152 ++++
+ server/src/routes/board.routes.js             |  22 +-
+ server/src/routes/divisionCash.routes.js      |   8 +-
+ .../src/routes/divisionCongregant.routes.js   |   8 +-
+ server/src/routes/divisionInfaq.routes.js     |   4 +-
+ server/src/routes/divisionIssue.routes.js     |   8 +-
+ .../routes/divisionMonthlyReport.routes.js    |   6 +-
+ server/src/routes/event.routes.js             |  10 +-
+ server/src/routes/eventDivision.routes.js     |  16 +-
+ server/src/routes/eventNote.routes.js         |   8 +-
+ server/src/routes/eventPipeline.routes.js     |   8 +-
+ server/src/routes/export.routes.js            |  12 +-
+ server/src/routes/idea.routes.js              |   8 +-
+ server/src/routes/label.routes.js             |   8 +-
+ server/src/routes/pipelineTemplate.routes.js  |   4 +-
+ server/src/routes/spreadsheet.routes.js       |   4 +-
+ server/src/routes/task.routes.js              |  22 +-
+ server/src/routes/whatsapp.routes.js          |   4 +-
+ server/src/routes/workspace.routes.js         |  24 +-
+ server/src/routes/workspaceDivision.routes.js |  20 +-
+ server/src/routes/workspaceRole.routes.js     |  39 +
+ server/src/services/rbac.service.js           | 147 ++++
+ 44 files changed, 2818 insertions(+), 212 deletions(-)
+ create mode 100644 client/app/workspace/[id]/settings/roles-tab.js
+ create mode 100644 client/lib/permissions-catalog.js
+ create mode 100644 server/src/config/permissions.js
+ create mode 100644 server/src/controllers/role.controller.js
+ create mode 100644 server/src/models/WorkspaceRole.js
+ create mode 100644 server/src/routes/workspaceRole.routes.js
+ create mode 100644 server/src/services/rbac.service.js
+
+diff --git a/USER_MANUAL.md b/USER_MANUAL.md
+index 1220d95..49f1bee 100644
+--- a/USER_MANUAL.md
++++ b/USER_MANUAL.md
+@@ -67,6 +67,26 @@ Jika Anda adalah *Admin* atau *Pembuat* ruang kerja:
+    - **Member (Anggota Biasa):** Bisa membuat dan mengerjakan tugas, tapi tidak bisa mengubah pengaturan ruang kerja.
+    - **Guest (Tamu):** Hanya bisa melihat (Read-only). Tamu tidak bisa mengedit data, tidak bisa menghapus, dan tidak bisa berkomentar. Sangat cocok untuk klien atau atasan yang hanya ingin memantau.
+ 
++### Mengelola Role Kustom (Fitur baru ala Discord)
++Selain peran dasar di atas, workspace Anda kini memiliki **role kustom yang sepenuhnya dinamis** — dibuat, diwarnai, dan diatur sendiri oleh tim Anda, mirip seperti mengelola role di Discord.
++
++**Cara membukanya:** Buka **Pengaturan Workspace** → tab **Role**.
++
++Hal yang bisa Anda lakukan di sana:
++- **Buat role baru** sesuka hati: *Moderator*, *Ketua Divisi*, *Tim Acara*, *Bendahara*, dan seterusnya.
++- **Beri warna** pada setiap role. Warna ini akan muncul sebagai "chip" kecil berwarna di bawah nama anggota, jadi siapa pun bisa langsung mengenali status seseorang.
++- **Atur permission per role secara granular**: ada lebih dari 30 permission yang dikelompokkan (Task, Event, Ide, Divisi, Keuangan, dll). Contoh: role *Bendahara* boleh mengelola kas divisi tapi tidak boleh menghapus event; role *Tim Acara* boleh membuat event tapi tidak boleh mengundang anggota.
++- **Susun urutan hierarki** role dengan tombol naik/turun (mirip mengurutkan role di Discord). Role yang berada di atas tidak bisa diubah oleh role yang berada di bawahnya.
++
++**Pahami 3 aturan mainnya (sama seperti Discord):**
++1. **Role `@everyone`** adalah role dasar yang otomatis dimiliki semua anggota. Permission yang Anda set di sini berlaku untuk semua orang.
++2. **Permission dijumlahkan (gabungan/union).** Kalau seseorang punya 2 role, ia mendapat semua permission dari kedua role tersebut sekaligus.
++3. **Permission "Administrator"** (ditandai merah) membuat pemiliknya membypass semua permission — gunakan dengan hati-hati.
++
++**Member bisa punya beberapa role sekaligus.** Caranya: buka tab **Member** → klik menu titik tiga di sebelah nama anggota → beri/lepas centang pada role yang diinginkan.
++
++**Kompatibel dengan peran lama:** Member lama (Owner/Admin/Member/Guest) tetap punya semua kemampuan seperti sebelumnya tanpa perlu pengaturan ulang. Role kustom hanya "menambah" kemampuan di atasnya — sehingga aman dicoba kapan saja.
++
+ ---
+ 
+ ## 4. Mengelola Event (Acara) & Spreadsheet Excel Pintar
+diff --git a/client/app/workspace/[id]/admin/whatsapp/page.js b/client/app/workspace/[id]/admin/whatsapp/page.js
+index 3047af6..923f810 100644
+--- a/client/app/workspace/[id]/admin/whatsapp/page.js
++++ b/client/app/workspace/[id]/admin/whatsapp/page.js
+@@ -4,6 +4,7 @@ import { use, useEffect, useState } from "react";
+ import { useRouter } from "next/navigation";
+ import Link from "next/link";
+ import { useWorkspace } from "@/contexts/workspace-context";
++import { can } from "@/lib/permissions-catalog";
+ import api from "@/lib/api";
+ import { Button } from "@/components/ui/button";
+ import { Input } from "@/components/ui/input";
+@@ -49,8 +50,8 @@ export default function AdminWhatsAppPage({ params }) {
+   // Cek otorisasi
+   useEffect(() => {
+     if (!wsLoading && currentWorkspace) {
+-      if (currentWorkspace.role !== "owner") {
+-        toast.error("Akses ditolak. Halaman ini hanya untuk Owner workspace.");
++      if (!can(currentWorkspace, "manageIntegrations")) {
++        toast.error("Akses ditolak. Halaman ini butuh permission Kelola Integrasi.");
+         router.push(`/workspace/${id}`);
+       } else {
+         fetchData();
+diff --git a/client/app/workspace/[id]/events/[eventId]/page.js b/client/app/workspace/[id]/events/[eventId]/page.js
+index f9f4dca..207e8a7 100644
+--- a/client/app/workspace/[id]/events/[eventId]/page.js
++++ b/client/app/workspace/[id]/events/[eventId]/page.js
+@@ -96,6 +96,7 @@ export default function EventDetailPage({ params }) {
+   // RBAC: Hanya owner, admin, dan ketua divisi terkait yang boleh kelola event
+   const canManage = canManageEvent({
+     event,
++    workspace: currentWorkspace,
+     role: currentWorkspace?.role,
+     divisions: scope.divisions,
+     userId: user?._id,
+diff --git a/client/app/workspace/[id]/events/page.js b/client/app/workspace/[id]/events/page.js
+index 7a9cd55..2c7523b 100644
+--- a/client/app/workspace/[id]/events/page.js
++++ b/client/app/workspace/[id]/events/page.js
+@@ -45,6 +45,7 @@ export default function EventsPage({ params }) {
+ 
+   // ── RBAC: Hanya owner, admin, dan ketua divisi yang bisa buat event ──
+   const userCanCreateEvent = canCreateEvent({
++    workspace: currentWorkspace,
+     role: currentWorkspace?.role,
+     divisions: scope.divisions,
+     userId: user?._id,
+diff --git a/client/app/workspace/[id]/ideas/[ideaId]/page.js b/client/app/workspace/[id]/ideas/[ideaId]/page.js
+index 721fa53..33a5fe6 100644
+--- a/client/app/workspace/[id]/ideas/[ideaId]/page.js
++++ b/client/app/workspace/[id]/ideas/[ideaId]/page.js
+@@ -4,6 +4,7 @@ import { use, useState, useEffect, useCallback } from "react";
+ import { useRouter } from "next/navigation";
+ import { useWorkspace } from "@/contexts/workspace-context";
+ import { useAuth } from "@/contexts/auth-context";
++import { can } from "@/lib/permissions-catalog";
+ import { useIdeas } from "@/hooks/use-ideas";
+ import { IdeaStatusBadge } from "@/components/ideas/idea-status-badge";
+ import { IdeaVoteButton } from "@/components/ideas/idea-vote-button";
+@@ -135,7 +136,7 @@ export default function IdeaDetailPage({ params }) {
+ 
+   const canManage =
+     idea.createdBy?._id === user?._id ||
+-    ["owner", "admin"].includes(currentWorkspace.role);
++    can(currentWorkspace, "manageIdeas");
+ 
+   return (
+     <div className="mx-auto max-w-5xl space-y-6 p-4 sm:p-6 lg:p-8 pb-24 md:pb-8">
+diff --git a/client/app/workspace/[id]/settings/members-tab.js b/client/app/workspace/[id]/settings/members-tab.js
+index e6bd5c5..35803a5 100644
+--- a/client/app/workspace/[id]/settings/members-tab.js
++++ b/client/app/workspace/[id]/settings/members-tab.js
+@@ -1,6 +1,6 @@
+ "use client";
+ 
+-import { useEffect, useState, useCallback } from "react";
++import { useEffect, useState, useCallback, useMemo } from "react";
+ import { useRouter } from "next/navigation";
+ import { useAuth } from "@/contexts/auth-context";
+ import { useWorkspace } from "@/contexts/workspace-context";
+@@ -40,6 +40,8 @@ import {
+   DropdownMenuItem,
+   DropdownMenuSeparator,
+   DropdownMenuTrigger,
++  DropdownMenuCheckboxItem,
++  DropdownMenuLabel,
+ } from "@/components/ui/dropdown-menu";
+ import {
+   Select,
+@@ -74,6 +76,7 @@ import {
+ import { toast } from "sonner";
+ import { AvatarWithStatus } from "@/components/online-indicator";
+ import { usePresence } from "@/hooks/use-presence";
++import { can } from "@/lib/permissions-catalog";
+ 
+ const ROLE_CONFIG = {
+   owner: {
+@@ -102,17 +105,59 @@ const ROLE_CONFIG = {
+   },
+ };
+ 
+-function MemberRow({ member, workspace, currentUserId, isAdminOrOwner, onAction, isOnline }) {
++function RoleChips({ member, max = 3 }) {
++  const roles = member.roles || [];
++  if (roles.length === 0) return null;
++  const shown = roles.slice(0, max);
++  const rest = roles.length - shown.length;
++  return (
++    <div className="flex items-center flex-wrap gap-1 mt-0.5">
++      {shown.map((r) => (
++        <Tooltip key={r._id}>
++          <TooltipTrigger asChild>
++            <span
++              className="inline-flex items-center gap-1 text-2xs font-medium px-1.5 py-0.5 rounded-md border border-border/60 bg-muted/30 cursor-default"
++            >
++              <span
++                className="w-2 h-2 rounded-full shrink-0"
++                style={{ backgroundColor: r.color }}
++              />
++              <span className="max-w-24 truncate" style={{ color: r.color }}>
++                {r.name}
++              </span>
++            </span>
++          </TooltipTrigger>
++          <TooltipContent className="text-xs">Role · {r.name}</TooltipContent>
++        </Tooltip>
++      ))}
++      {rest > 0 && (
++        <span className="text-2xs text-muted-foreground px-1">+{rest} lagi</span>
++      )}
++    </div>
++  );
++}
++
++function MemberRow({
++  member,
++  workspace,
++  currentUserId,
++  allRoles,
++  onAction,
++  onToggleRole,
++  isOnline,
++}) {
+   const isCurrentUser = member.userId === currentUserId;
+   const isOwner = member.role === "owner";
++  const canManageMemberPerm = can(workspace, "manageMembers");
++  const canManageRolesPerm = can(workspace, "manageRoles");
+   const canManage =
+-    isAdminOrOwner &&
++    (canManageMemberPerm || canManageRolesPerm) &&
+     !isCurrentUser &&
+-    !isOwner &&
+-    (workspace.role === "owner" || member.role !== "admin");
++    !isOwner;
+ 
+-  const roleConfig = ROLE_CONFIG[member.role] || ROLE_CONFIG.member;
++  const roleConfig = ROLE_CONFIG[ member.role] || ROLE_CONFIG.member;
+   const RoleIcon = roleConfig.icon;
++  const memberRoleIds = (member.roles || []).map((r) => r._id);
+ 
+   return (
+     <div className="flex items-center gap-3 py-3 px-3 rounded-xl hover:bg-muted/40 transition-colors group">
+@@ -148,6 +193,8 @@ function MemberRow({ member, workspace, currentUserId, isAdminOrOwner, onAction,
+         <span className="text-xs text-muted-foreground truncate block">
+           {member.email}
+         </span>
++        {/* Chip role dinamis (ala Discord) */}
++        <RoleChips member={member} />
+       </div>
+ 
+       {/* Role badge */}
+@@ -171,34 +218,65 @@ function MemberRow({ member, workspace, currentUserId, isAdminOrOwner, onAction,
+               <MoreVertical className="h-4 w-4" />
+             </Button>
+           </DropdownMenuTrigger>
+-          <DropdownMenuContent align="end" className="w-48 rounded-xl shadow-lg">
++          <DropdownMenuContent align="end" className="w-56 rounded-xl shadow-lg">
+             {canManage && (
+               <>
+-                <DropdownMenuItem
+-                  onClick={() => onAction("changeRole", member, "admin")}
+-                  disabled={member.role === "admin"}
+-                  className="rounded-lg text-xs"
+-                >
+-                  <ShieldCheck className="h-4 w-4 mr-2 text-blue-500" />
+-                  Jadikan Admin
+-                </DropdownMenuItem>
+-                <DropdownMenuItem
+-                  onClick={() => onAction("changeRole", member, "member")}
+-                  disabled={member.role === "member"}
+-                  className="rounded-lg text-xs"
+-                >
+-                  <Shield className="h-4 w-4 mr-2 text-emerald-500" />
+-                  Jadikan Member
+-                </DropdownMenuItem>
+-                <DropdownMenuItem
+-                  onClick={() => onAction("changeRole", member, "guest")}
+-                  disabled={member.role === "guest"}
+-                  className="rounded-lg text-xs"
+-                >
+-                  <Shield className="h-4 w-4 mr-2 text-muted-foreground" />
+-                  Jadikan Guest
+-                </DropdownMenuItem>
+-                {workspace.role === "owner" && (
++                {allRoles.length > 0 && (
++                  <>
++                    <DropdownMenuLabel className="text-2xs font-semibold text-muted-foreground px-2">
++                      ROLE
++                    </DropdownMenuLabel>
++                    {allRoles.map((r) => (
++                      <DropdownMenuCheckboxItem
++                        key={r._id}
++                        checked={memberRoleIds.includes(r._id)}
++                        onCheckedChange={() =>
++                          onToggleRole(member, r)
++                        }
++                        className="text-xs rounded-lg"
++                        onSelect={(e) => e.preventDefault()}
++                      >
++                        <span
++                          className="w-2 h-2 rounded-full mr-1.5 shrink-0"
++                          style={{ backgroundColor: r.color }}
++                        />
++                        <span className="truncate" style={{ color: r.color }}>
++                          {r.name}
++                        </span>
++                      </DropdownMenuCheckboxItem>
++                    ))}
++                    <DropdownMenuSeparator />
++                  </>
++                )}
++                {canManageMemberPerm && (
++                  <>
++                    <DropdownMenuItem
++                      onClick={() => onAction("changeRole", member, "admin")}
++                      disabled={member.role === "admin"}
++                      className="rounded-lg text-xs"
++                    >
++                      <ShieldCheck className="h-4 w-4 mr-2 text-blue-500" />
++                      Jadikan Admin
++                    </DropdownMenuItem>
++                    <DropdownMenuItem
++                      onClick={() => onAction("changeRole", member, "member")}
++                      disabled={member.role === "member"}
++                      className="rounded-lg text-xs"
++                    >
++                      <Shield className="h-4 w-4 mr-2 text-emerald-500" />
++                      Jadikan Member
++                    </DropdownMenuItem>
++                    <DropdownMenuItem
++                      onClick={() => onAction("changeRole", member, "guest")}
++                      disabled={member.role === "guest"}
++                      className="rounded-lg text-xs"
++                    >
++                      <Shield className="h-4 w-4 mr-2 text-muted-foreground" />
++                      Jadikan Guest
++                    </DropdownMenuItem>
++                  </>
++                )}
++                {can(workspace, "transferOwnership") && (
+                   <>
+                     <DropdownMenuSeparator />
+                     <DropdownMenuItem
+@@ -210,14 +288,18 @@ function MemberRow({ member, workspace, currentUserId, isAdminOrOwner, onAction,
+                     </DropdownMenuItem>
+                   </>
+                 )}
+-                <DropdownMenuSeparator />
+-                <DropdownMenuItem
+-                  className="rounded-lg text-xs text-destructive focus:text-destructive"
+-                  onClick={() => onAction("remove", member)}
+-                >
+-                  <UserMinus className="h-4 w-4 mr-2" />
+-                  Keluarkan
+-                </DropdownMenuItem>
++                {canManageMemberPerm && (
++                  <>
++                    <DropdownMenuSeparator />
++                    <DropdownMenuItem
++                      className="rounded-lg text-xs text-destructive focus:text-destructive"
++                      onClick={() => onAction("remove", member)}
++                    >
++                      <UserMinus className="h-4 w-4 mr-2" />
++                      Keluarkan
++                    </DropdownMenuItem>
++                  </>
++                )}
+               </>
+             )}
+             {isCurrentUser && !isOwner && (
+@@ -240,7 +322,7 @@ function InviteDialog({ workspace, open, onOpenChange }) {
+   const { inviteMembers, regenerateInviteLink } = useWorkspace();
+   const [emails, setEmails] = useState("");
+   const [role, setRole] = useState("member");
+-  const [message, setMessage] = useState("");
++  const [ message, setMessage] = useState("");
+   const [sending, setSending] = useState(false);
+   const [inviteLink, setInviteLink] = useState(
+     `${typeof window !== "undefined" ? window.location.origin : ""}/workspaces/join/${workspace.inviteCode}`,
+@@ -462,16 +544,19 @@ function InviteDialog({ workspace, open, onOpenChange }) {
+   );
+ }
+ 
+-export default function MembersTab({ workspace, isAdminOrOwner }) {
++export default function MembersTab({ workspace }) {
+   const { user } = useAuth();
+   const {
+     members,
+     membersLoading,
+     fetchMembers,
++    roles,
++    fetchRoles,
+     changeMemberRole,
+     removeMember,
+     leaveWorkspace,
+     transferOwnership,
++    setMemberRoles,
+   } = useWorkspace();
+   const router = useRouter();
+   const { isUserOnline } = usePresence(workspace._id);
+@@ -483,7 +568,36 @@ export default function MembersTab({ workspace, isAdminOrOwner }) {
+ 
+   useEffect(() => {
+     fetchMembers(workspace._id);
+-  }, [workspace._id, fetchMembers]);
++    fetchRoles(workspace._id);
++  }, [workspace._id, fetchMembers, fetchRoles]);
++
++  const customRoles = useMemo(
++    () => roles.filter((r) => !r.isDefaultRole),
++    [roles],
++  );
++
++  // Toggle role untuk satu member (ala Discord: checklist di menu member)
++  const handleToggleRole = useCallback(
++    async (member, role) => {
++      const current = (member.roles || []).map((r) => r._id);
++      const next = current.includes(role._id)
++        ? current.filter((id) => id !== role._id)
++        : [...current, role._id];
++      try {
++        await setMemberRoles(workspace._id, member.userId, next);
++        toast.success(
++          next.includes(role._id)
++            ? `Role "${role.name}" diberikan ke ${member.name}`
++            : `Role "${role.name}" dicabut dari ${member.name}`,
++        );
++      } catch (error) {
++        toast.error(
++          error.response?.data?.message || "Gagal mengubah role member",
++        );
++      }
++    },
++    [workspace._id, setMemberRoles],
++  );
+ 
+   const filteredMembers = members.filter(
+     (m) =>
+@@ -491,6 +605,8 @@ export default function MembersTab({ workspace, isAdminOrOwner }) {
+       m.email?.toLowerCase().includes(searchQuery.toLowerCase()),
+   );
+ 
++  const canInvite = can(workspace, "inviteMembers");
++
+   const handleAction = useCallback(
+     (action, member, extra) => {
+       if (action === "changeRole") {
+@@ -592,7 +708,7 @@ export default function MembersTab({ workspace, isAdminOrOwner }) {
+                 </CardDescription>
+               </div>
+             </div>
+-            {isAdminOrOwner && (
++            {canInvite && (
+               <Button
+                 className="gap-2 shrink-0 rounded-xl h-9 text-xs shadow-xs"
+                 onClick={() => setInviteOpen(true)}
+@@ -638,8 +754,9 @@ export default function MembersTab({ workspace, isAdminOrOwner }) {
+                   member={member}
+                   workspace={workspace}
+                   currentUserId={user?._id}
+-                  isAdminOrOwner={isAdminOrOwner}
++                  allRoles={customRoles}
+                   onAction={handleAction}
++                  onToggleRole={handleToggleRole}
+                   isOnline={isUserOnline(member.userId)}
+                 />
+               ))}
+diff --git a/client/app/workspace/[id]/settings/page.js b/client/app/workspace/[id]/settings/page.js
+index c6382da..ef57f8a 100644
+--- a/client/app/workspace/[id]/settings/page.js
++++ b/client/app/workspace/[id]/settings/page.js
+@@ -3,11 +3,13 @@
+ import { use } from "react";
+ import { useWorkspace } from "@/contexts/workspace-context";
+ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+-import { Settings, Users, Columns3, Tags, Sparkles } from "lucide-react";
++import { Settings, Users, Columns3, Tags, Sparkles, Shield } from "lucide-react";
+ import GeneralTab from "./general-tab";
+ import MembersTab from "./members-tab";
+ import KanbanTab from "./kanban-tab";
+ import LabelsTab from "./labels-tab";
++import RolesTab from "./roles-tab";
++import { can } from "@/lib/permissions-catalog";
+ 
+ export default function WorkspaceSettingsPage({ params }) {
+   const { id } = use(params);
+@@ -15,8 +17,7 @@ export default function WorkspaceSettingsPage({ params }) {
+ 
+   if (!currentWorkspace) return null;
+ 
+-  const isAdminOrOwner =
+-    currentWorkspace.role === "owner" || currentWorkspace.role === "admin";
++  const isAdminOrOwner = can(currentWorkspace, "manageWorkspace");
+ 
+   return (
+     <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-5xl mx-auto">
+@@ -62,6 +63,13 @@ export default function WorkspaceSettingsPage({ params }) {
+               <Users className="h-4 w-4" />
+               <span>Member</span>
+             </TabsTrigger>
++            <TabsTrigger
++              value="roles"
++              className="gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs"
++            >
++              <Shield className="h-4 w-4" />
++              <span>Role</span>
++            </TabsTrigger>
+             <TabsTrigger
+               value="labels"
+               className="gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs"
+@@ -89,10 +97,11 @@ export default function WorkspaceSettingsPage({ params }) {
+         </TabsContent>
+ 
+         <TabsContent value="members" className="mt-0 focus-visible:outline-none">
+-          <MembersTab
+-            workspace={currentWorkspace}
+-            isAdminOrOwner={isAdminOrOwner}
+-          />
++          <MembersTab workspace={currentWorkspace} />
++        </TabsContent>
++
++        <TabsContent value="roles" className="mt-0 focus-visible:outline-none">
++          <RolesTab workspace={currentWorkspace} />
+         </TabsContent>
+ 
+         <TabsContent value="labels" className="mt-0 focus-visible:outline-none">
+diff --git a/client/app/workspace/[id]/settings/roles-tab.js b/client/app/workspace/[id]/settings/roles-tab.js
+new file mode 100644
+index 0000000..1537bd4
+--- /dev/null
++++ b/client/app/workspace/[id]/settings/roles-tab.js
+@@ -0,0 +1,735 @@
++"use client";
++
++import { useEffect, useMemo, useState, useCallback } from "react";
++import { useWorkspace } from "@/contexts/workspace-context";
++import {
++  PERMISSION_CATALOG,
++  ALL_PERMISSION_KEYS,
++  can,
++} from "@/lib/permissions-catalog";
++import { Button } from "@/components/ui/button";
++import { Input } from "@/components/ui/input";
++import { Label } from "@/components/ui/label";
++import { Badge } from "@/components/ui/badge";
++import { Switch } from "@/components/ui/switch";
++import { Alert, AlertDescription } from "@/components/ui/alert";
++import {
++  Card,
++  CardContent,
++  CardDescription,
++  CardHeader,
++  CardTitle,
++} from "@/components/ui/card";
++import {
++  Collapsible,
++  CollapsibleContent,
++  CollapsibleTrigger,
++} from "@/components/ui/collapsible";
++import {
++  AlertDialog,
++  AlertDialogCancel,
++  AlertDialogContent,
++  AlertDialogDescription,
++  AlertDialogFooter,
++  AlertDialogHeader,
++  AlertDialogTitle,
++} from "@/components/ui/alert-dialog";
++import {
++  Tooltip,
++  TooltipContent,
++  TooltipTrigger,
++} from "@/components/ui/tooltip";
++import {
++  Plus,
++  Palette,
++  ChevronUp,
++  ChevronDown,
++  ChevronRight,
++  Trash2,
++  Save,
++  Loader2,
++  Shield,
++  ShieldAlert,
++  Globe,
++  Search,
++  RotateCcw,
++  Info,
++} from "lucide-react";
++import { toast } from "sonner";
++
++// Palet warna ala Discord
++const ROLE_COLORS = [
++  "#99AAB5", "#1ABC9C", "#2ECC71", "#3498DB",
++  "#9B59B6", "#E91E63", "#F1C40F", "#E67E22",
++  "#E74C3C", "#95A5A6", "#607D8B", "#11806A",
++];
++
++const EMPTY_DRAFT = {
++  name: "",
++  color: "#99AAB5",
++  permissions: new Set(),
++};
++
++function draftFromRole(role) {
++  return {
++    name: role.name,
++    color: role.color,
++    permissions: new Set(role.permissions || []),
++  };
++}
++
++function isDraftDirty(draft, original) {
++  if (!original) return true;
++  if (draft.name !== original.name) return true;
++  if (draft.color !== original.color) return true;
++  const a = [...draft.permissions].sort().join(",");
++  const b = [...original.permissions].sort().join(",");
++  return a !== b;
++}
++
++function RoleColorDot({ color, className }) {
++  return (
++    <span
++      className={className}
++      style={{ backgroundColor: color }}
++      aria-hidden="true"
++    />
++  );
++}
++
++export default function RolesTab({ workspace }) {
++  const {
++    roles,
++    rolesMeta,
++    rolesLoading,
++    fetchRoles,
++    createRole,
++    updateRole,
++    deleteRole,
++    reorderRoles,
++  } = useWorkspace();
++
++  const [selectedId, setSelectedId] = useState(null); // "_new" = mode buat
++  const [draft, setDraft] = useState(null);
++  const [searchQuery, setSearchQuery] = useState("");
++  const [saving, setSaving] = useState(false);
++  const [confirmDelete, setConfirmDelete] = useState(false);
++  const [openCategories, setOpenCategories] = useState(() =>
++    Object.fromEntries(PERMISSION_CATALOG.map((c) => [c.key, false])),
++  );
++
++  const workspaceId = workspace._id;
++
++  useEffect(() => {
++    if (workspaceId) fetchRoles(workspaceId);
++  }, [workspaceId, fetchRoles]);
++
++  const canManage = can(workspace, "manageRoles");
++  const myPower = rolesMeta?.isOwner
++    ? Infinity
++    : (rolesMeta?.power ?? 0);
++
++  const selectedRole = useMemo(
++    () => roles.find((r) => r._id === selectedId) || null,
++    [roles, selectedId],
++  );
++
++  const isCreating = selectedId === "_new";
++  const isEveryone = !!selectedRole?.isDefaultRole;
++
++  const selectRole = useCallback((role) => {
++    setSelectedId(role._id);
++    setDraft(draftFromRole(role));
++  }, []);
++
++  const startCreating = useCallback(() => {
++    setSelectedId("_new");
++    setDraft({ ...EMPTY_DRAFT, permissions: new Set() });
++  }, []);
++
++  // Bisa mengubah role: owner, atau role dengan posisi lebih rendah dari kekuatan sendiri
++  const canEditSelected = useMemo(() => {
++    if (!canManage) return false;
++    if (isCreating) return true;
++    if (!selectedRole) return false;
++    if (rolesMeta?.isOwner) return true;
++    if (selectedRole.isDefaultRole) return true; // permission @everyone bisa diubah
++    return (selectedRole.position ?? 0) < myPower;
++  }, [canManage, isCreating, selectedRole, rolesMeta, myPower]);
++
++  const dirty = useMemo(() => {
++    if (!draft) return false;
++    if (isCreating) return draft.name.trim().length > 0;
++    return isDraftDirty(draft, selectedRole);
++  }, [draft, isCreating, selectedRole]);
++
++  const filteredRoles = useMemo(() => {
++    const q = searchQuery.trim().toLowerCase();
++    if (!q) return roles;
++    return roles.filter((r) => r.name.toLowerCase().includes(q));
++  }, [roles, searchQuery]);
++
++  // ── Aksi ────────────────────────────────────────────────
++  const togglePermission = useCallback((key) => {
++    setDraft((d) => {
++      if (!d) return d;
++      const perms = new Set(d.permissions);
++      if (perms.has(key)) perms.delete(key);
++      else perms.add(key);
++      return { ...d, permissions: perms };
++    });
++  }, []);
++
++  const handleSave = async () => {
++    if (!draft || !draft.name.trim()) {
++      toast.error("Nama role harus diisi");
++      return;
++    }
++    setSaving(true);
++    try {
++      const payload = {
++        name: draft.name.trim(),
++        color: draft.color,
++        permissions: [...draft.permissions],
++      };
++      if (isCreating) {
++        const created = await createRole(workspaceId, payload);
++        setSelectedId(created._id);
++        setDraft(draftFromRole(created));
++        toast.success(`Role "${created.name}" berhasil dibuat`);
++      } else {
++        await updateRole(workspaceId, selectedRole._id, payload);
++        setDraft({
++          name: payload.name,
++          color: payload.color,
++          permissions: new Set(payload.permissions),
++        });
++        toast.success(`Role "${payload.name}" berhasil disimpan`);
++      }
++    } catch (error) {
++      toast.error(
++        error.response?.data?.message || "Gagal menyimpan role",
++      );
++    } finally {
++      setSaving(false);
++    }
++  };
++
++  const handleDelete = async () => {
++    if (!selectedRole) return;
++    try {
++      await deleteRole(workspaceId, selectedRole._id);
++      toast.success(`Role "${selectedRole.name}" berhasil dihapus`);
++      setSelectedId(null);
++      setDraft(null);
++    } catch (error) {
++      toast.error(
++        error.response?.data?.message || "Gagal menghapus role",
++      );
++    } finally {
++      setConfirmDelete(false);
++    }
++  };
++
++  const moveRole = async (roleId, direction) => {
++    // Ambil urutan custom role saat ini (paling atas → bawah)
++    const custom = roles.filter((r) => !r.isDefaultRole);
++    const idx = custom.findIndex((r) => r._id === roleId);
++    const swapIdx = idx + direction;
++    if (idx < 0 || swapIdx < 0 || swapIdx >= custom.length) return;
++
++    const next = [...custom];
++    const [ moved] = next.splice(idx, 1);
++    next.splice(swapIdx, 0, moved);
++
++    try {
++      await reorderRoles(
++        workspaceId,
++        next.map((r) => r._id),
++      );
++    } catch (error) {
++      toast.error(
++        error.response?.data?.message || "Gagal mengubah urutan role",
++      );
++    }
++  };
++
++  const categoryCount = (category) => {
++    const total = category.permissions.length;
++    const active = category.permissions.filter((p) =>
++      draft?.permissions.has(p.key),
++    ).length;
++    return { total, active };
++  };
++
++  // ── Render ───────────────────────────────────────────────
++  return (
++    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
++      {/* ══ Panel kiri: daftar role ══ */}
++      <Card className="lg:col-span-4 rounded-2xl border-border/80 shadow-xs bg-card/60 backdrop-blur-xs h-fit">
++        <CardHeader className="pb-3">
++          <div className="flex items-center gap-2.5">
++            <div className="p-2 rounded-xl bg-primary/10 text-primary border border-primary/20">
++              <Shield className="w-4 h-4" />
++            </div>
++            <div>
++              <CardTitle className="text-base font-semibold">
++                Role
++              </CardTitle>
++              <CardDescription className="text-xs">
++                {roles.length} role · hierarki dari atas ke bawah
++              </CardDescription>
++            </div>
++          </div>
++        </CardHeader>
++        <CardContent className="space-y-3">
++          {canManage && (
++            <Button
++              className="w-full gap-2 rounded-xl h-9 text-xs shadow-xs"
++              onClick={startCreating}
++              variant={isCreating ? "secondary" : "default"}
++            >
++              <Plus className="h-4 w-4" />
++              Buat Role Baru
++            </Button>
++          )}
++
++          <div className="relative">
++            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground/70" />
++            <Input
++              value={searchQuery}
++              onChange={(e) => setSearchQuery(e.target.value)}
++              placeholder="Cari role..."
++              className="pl-8 h-9 rounded-xl bg-background/50 border-border/80 text-xs"
++            />
++          </div>
++
++          {rolesLoading ? (
++            <div className="flex flex-col items-center justify-center py-10 gap-2 text-muted-foreground">
++              <Loader2 className="h-5 w-5 animate-spin text-primary" />
++              <p className="text-xs">Memuat role...</p>
++            </div>
++          ) : filteredRoles.length === 0 ? (
++            <div className="text-center py-8 text-xs text-muted-foreground border border-dashed border-border/80 rounded-xl">
++              {searchQuery ? "Tidak ada role yang cocok" : "Belum ada role"}
++            </div>
++          ) : (
++            <div className="space-y-1">
++              {filteredRoles.map((role) => {
++                const active = role._id === selectedId;
++                const everyone = role.isDefaultRole;
++                const locked =
++                  !canManage ||
++                  (!rolesMeta?.isOwner &&
++                    !everyone &&
++                    (role.position ?? 0) >= myPower);
++                return (
++                  <button
++                    key={role._id}
++                    type="button"
++                    onClick={() => selectRole(role)}
++                    className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-left transition-colors group ${
++                      active
++                        ? "bg-primary/10 border border-primary/25"
++                        : "hover:bg-muted/40 border border-transparent"
++                    }`}
++                  >
++                    <RoleColorDot
++                      color={role.color}
++                      className={`shrink-0 rounded-full ${everyone ? "w-3 h-3" : "w-3.5 h-3.5"} ${active ? "ring-2 ring-offset-2 ring-background" : ""}`}
++                    />
++                    <span
++                      className="text-sm font-medium truncate"
++                      style={{ color: role.color }}
++                    >
++                      {role.name}
++                    </span>
++                    {everyone && (
++                      <Tooltip>
++                        <TooltipTrigger asChild>
++                          <Globe className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
++                        </TooltipTrigger>
++                        <TooltipContent className="text-xs">
++                          Role default — berlaku ke semua member
++                        </TooltipContent>
++                      </Tooltip>
++                    )}
++                    {locked && (
++                      <Tooltip>
++                        <TooltipTrigger asChild>
++                          <ShieldAlert className="h-3.5 w-3.5 text-muted-foreground/70 shrink-0" />
++                        </TooltipTrigger>
++                        <TooltipContent className="text-xs">
++                          Hierarkimu tidak cukup untuk mengubah role ini
++                        </TooltipContent>
++                      </Tooltip>
++                    )}
++                    <span className="ml-auto text-2xs text-muted-foreground shrink-0">
++                      {role.memberCount} member
++                    </span>
++                    {/* Reorder muncul saat hover (hanya custom role) */}
++                    {canManage && !everyone && (
++                      <span className="flex flex-col shrink-0 sm:opacity-0 group-hover:opacity-100 transition-opacity">
++                        <span
++                          role="button"
++                          tabIndex={0}
++                          onClick={(e) => {
++                            e.stopPropagation();
++                            moveRole(role._id, -1);
++                          }}
++                          className="rounded hover:bg-muted p-0.5"
++                        >
++                          <ChevronUp className="h-3 w-3 text-muted-foreground" />
++                        </span>
++                        <span
++                          role="button"
++                          tabIndex={0}
++                          onClick={(e) => {
++                            e.stopPropagation();
++                            moveRole(role._id, +1);
++                          }}
++                          className="rounded hover:bg-muted p-0.5"
++                        >
++                          <ChevronDown className="h-3 w-3 text-muted-foreground" />
++                        </span>
++                      </span>
++                    )}
++                  </button>
++                );
++              })}
++            </div>
++          )}
++
++          <p className="text-2xs text-muted-foreground leading-relaxed pt-1">
++            Role di urutan atas lebih tinggi hierarkinya — role di bawah tidak
++            bisa mengelola role di atasnya, mirip Discord.
++          </p>
++        </CardContent>
++      </Card>
++
++      {/* ══ Panel kanan: editor role ══ */}
++      <Card className="lg:col-span-8 rounded-2xl border-border/80 shadow-xs bg-card/60 backdrop-blur-xs">
++        {!draft ? (
++          <CardContent className="py-16">
++            <div className="flex flex-col items-center text-center gap-3 text-muted-foreground">
++              <div className="p-3 rounded-2xl bg-muted/60 border border-border/80">
++                <Palette className="h-6 w-6" />
++              </div>
++              <p className="text-sm font-medium text-foreground">
++                Pilih role untuk mulai mengedit
++              </p>
++              <p className="text-xs max-w-sm leading-relaxed">
++                Klik salah satu role di panel kiri untuk mengubah nama, warna,
++                dan permission-nya. Role default{" "}
++                <span className="font-semibold text-foreground">@everyone</span>{" "}
++                adalah dasar permission seluruh member.
++              </p>
++            </div>
++          </CardContent>
++        ) : (
++          <>
++            <CardHeader className="pb-3 border-b border-border/60">
++              <div className="flex items-center gap-2.5">
++                <RoleColorDot
++                  color={draft.color}
++                  className="w-4 h-4 rounded-full shrink-0"
++                />
++                <div className="min-w-0 flex-1">
++                  <CardTitle className="text-base font-semibold truncate">
++                    {isCreating
++                      ? "Role Baru"
++                      : selectedRole.name}
++                  </CardTitle>
++                  <CardDescription className="text-xs">
++                    {isCreating ? (
++                      <>Role baru akan ditempatkan di dasar hierarki</>
++                    ) : isEveryone ? (
++                      <>
++                        <Globe className="h-3 w-3 inline mr-1 -mt-0.5" />
++                        Role default — otomatis berlaku ke{" "}
++                        {selectedRole.memberCount} member
++                      </>
++                    ) : (
++                      <>
++                        Posisi #{selectedRole.position} ·{" "}
++                        {selectedRole.memberCount} member ·{" "}
++                        {selectedRole.permissions.length} permission aktif
++                      </>
++                    )}
++                  </CardDescription>
++                </div>
++                {!isCreating && !isEveryone && canManage && (
++                  <Button
++                    variant="ghost"
++                    size="sm"
++                    className="text-destructive hover:text-destructive hover:bg-destructive/10 rounded-xl text-xs shrink-0"
++                    disabled={!canEditSelected}
++                    onClick={() => setConfirmDelete(true)}
++                  >
++                    <Trash2 className="h-3.5 w-3.5 mr-1.5" />
++                    Hapus
++                  </Button>
++                )}
++              </div>
++            </CardHeader>
++
++            <CardContent className="space-y-5 pt-4">
++              {/* Info role default */}
++              {isEveryone && (
++                <Alert className="rounded-xl border-primary/25 bg-primary/5">
++                  <Info className="h-4 w-4 text-primary" />
++                  <AlertDescription className="text-xs leading-relaxed">
++                    Permission <b>@everyone</b> adalah dasar untuk semua member
++                    — permission ini digabung (union) dengan permission role
++                    lain yang dimiliki member.
++                  </AlertDescription>
++                </Alert>
++              )}
++              {!canManage && (
++                <Alert className="rounded-xl">
++                  <ShieldAlert className="h-4 w-4 text-muted-foreground" />
++                  <AlertDescription className="text-xs">
++                    Kamu hanya bisa melihat — butuh permission{" "}
++                    <b>Kelola Role</b> untuk mengubah.
++                  </AlertDescription>
++                </Alert>
++              )}
++              {selectedRole && !isCreating && !isEveryone && !canEditSelected && canManage && (
++                <Alert className="rounded-xl">
++                  <ShieldAlert className="h-4 w-4 text-muted-foreground" />
++                  <AlertDescription className="text-xs">
++                    Role ini setara atau lebih tinggi daripada hierarkimu —
++                    tidak bisa kamu ubah.
++                  </AlertDescription>
++                </Alert>
++              )}
++
++              {/* Nama & warna */}
++              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
++                <div className="space-y-1.5">
++                  <Label className="text-xs font-medium">Nama Role</Label>
++                  <Input
++                    value={draft.name}
++                    onChange={(e) =>
++                      setDraft((d) => ({ ...d, name: e.target.value }))
++                    }
++                    disabled={isEveryone || !canEditSelected}
++                    maxLength={50}
++                    placeholder="mis. Moderator, Ketua Divisi, Tim Acara..."
++                    className="h-9 rounded-xl bg-background/50 text-sm"
++                  />
++                </div>
++                <div className="space-y-1.5">
++                  <Label className="text-xs font-medium">Warna Role</Label>
++                  <div className="flex items-center gap-2">
++                    <div className="flex flex-wrap gap-1.5 p-1">
++                      {ROLE_COLORS.map((c) => (
++                        <button
++                          key={c}
++                          type="button"
++                          aria-label={`Warna ${c}`}
++                          onClick={() =>
++                            setDraft((d) => ({ ...d, color: c }))
++                          }
++                          disabled={!canEditSelected}
++                          className={`w-5 h-5 rounded-full border-2 transition-transform hover:scale-110 ${
++                            draft.color.toLowerCase() === c.toLowerCase()
++                              ? "border-foreground scale-110"
++                              : "border-transparent"
++                          }`}
++                          style={{ backgroundColor: c }}
++                        />
++                      ))}
++                    </div>
++                    <Input
++                      value={draft.color}
++                      onChange={(e) => {
++                        const v = e.target.value.startsWith("#")
++                          ? e.target.value
++                          : `#${e.target.value}`;
++                        setDraft((d) => ({ ...d, color: v.slice(0, 7) }));
++                      }}
++                      disabled={!canEditSelected}
++                      className="w-24 h-8 rounded-lg font-mono text-xs uppercase bg-background/50"
++                      maxLength={7}
++                    />
++                  </div>
++                </div>
++              </div>
++
++              {/* Permission Administrator */}
++              <div className="rounded-xl border border-destructive/25 bg-destructive/5 p-3.5">
++                <div className="flex items-center justify-between gap-3">
++                  <div className="min-w-0">
++                    <p className="text-sm font-semibold flex items-center gap-1.5 text-destructive">
++                      <ShieldAlert className="h-4 w-4" />
++                      Administrator
++                    </p>
++                    <p className="text-xs text-muted-foreground mt-0.5">
++                      Membypass semua permission — akses penuh ke seluruh
++                      workspace (kecuali menghapus workspace & transfer
++                      kepemilikan)
++                    </p>
++                  </div>
++                  <Switch
++                    checked={draft.permissions.has("administrator")}
++                    onCheckedChange={() => togglePermission("administrator")}
++                    disabled={
++                      !canEditSelected ||
++                      (rolesMeta?.isOwner ? false : true)
++                    }
++                    className="data-[state=checked]:bg-destructive"
++                  />
++                </div>
++                {draft.permissions.has("administrator") && (
++                  <p className="text-2xs text-destructive mt-2">
++                    Aktif — member dengan role ini memiliki seluruh permission.
++                  </p>
++                )}
++              </div>
++
++              {/* Kategori permission */}
++              <div className="space-y-2">
++                {PERMISSION_CATALOG.map((category) => {
++                  const { total, active } = categoryCount(category);
++                  const open = !!openCategories[category.key];
++                  return (
++                    <Collapsible
++                      key={category.key}
++                      open={open}
++                      onOpenChange={(v) =>
++                        setOpenCategories((s) => ({
++                          ...s,
++                          [category.key]: v,
++                        }))
++                      }
++                      className="rounded-xl border border-border/70 bg-background/40"
++                    >
++                      <CollapsibleTrigger className="w-full flex items-center gap-2 px-3.5 py-2.5 hover:bg-muted/40 transition-colors">
++                        <ChevronRight
++                          className={`h-3.5 w-3.5 text-muted-foreground transition-transform ${open ? "rotate-90" : ""}`}
++                        />
++                        <span className="text-sm font-semibold">
++                          {category.label}
++                        </span>
++                        <Badge
++                          variant="secondary"
++                          className="ml-auto text-2xs rounded-full px-2 font-medium"
++                        >
++                          {active}/{total}
++                        </Badge>
++                      </CollapsibleTrigger>
++                      <CollapsibleContent className="px-1 pb-1">
++                        {category.permissions.map((perm) => (
++                          <div
++                            key={perm.key}
++                            className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg hover:bg-muted/30"
++                          >
++                            <div className="min-w-0">
++                              <p
++                                className={`text-xs font-medium ${perm.danger ? "text-destructive" : ""}`}
++                              >
++                                {perm.label}
++                              </p>
++                              <p className="text-2xs text-muted-foreground">
++                                {perm.desc}
++                              </p>
++                            </div>
++                            <Switch
++                              size="sm"
++                              checked={draft.permissions.has(perm.key)}
++                              onCheckedChange={() => togglePermission(perm.key)}
++                              disabled={!canEditSelected}
++                              className={
++                                perm.danger
++                                  ? "data-[state=checked]:bg-destructive"
++                                  : undefined
++                              }
++                            />
++                          </div>
++                        ))}
++                      </CollapsibleContent>
++                    </Collapsible>
++                  );
++                })}
++              </div>
++
++              {/* Footer aksi */}
++              {canManage && (
++                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-border/60">
++                  <Button
++                    onClick={handleSave}
++                    disabled={!dirty || saving || !draft.name.trim()}
++                    className="gap-2 rounded-xl text-xs shadow-xs"
++                  >
++                    {saving ? (
++                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
++                    ) : (
++                      <Save className="h-3.5 w-3.5" />
++                    )}
++                    {isCreating ? "Buat Role" : "Simpan Perubahan"}
++                  </Button>
++                  {!isCreating && (
++                    <Button
++                      variant="ghost"
++                      onClick={() => setDraft(draftFromRole(selectedRole))}
++                      disabled={!dirty || saving}
++                      className="gap-2 rounded-xl text-xs"
++                    >
++                      <RotateCcw className="h-3.5 w-3.5" />
++                      Batalkan
++                    </Button>
++                  )}
++                  <span className="ml-auto text-2xs text-muted-foreground">
++                    {[
++                      ...draft.permissions,
++                    ].length.toLocaleString()}{" "}
++                    / {ALL_PERMISSION_KEYS.length} permission aktif
++                  </span>
++                </div>
++              )}
++            </CardContent>
++          </>
++        )}
++      </Card>
++
++      {/* Konfirmasi hapus */}
++      <AlertDialog
++        open={confirmDelete}
++        onOpenChange={setConfirmDelete}
++      >
++        <AlertDialogContent className="rounded-2xl p-6">
++          <AlertDialogHeader>
++            <AlertDialogTitle className="text-base font-semibold">
++              Hapus Role
++            </AlertDialogTitle>
++            <AlertDialogDescription className="text-xs leading-relaxed pt-1">
++              Yakin menghapus role{" "}
++              <span
++                className="font-semibold"
++                style={{ color: selectedRole?.color }}
++              >
++                {selectedRole?.name}
++              </span>
++              ? Member yang memilikinya akan kehilangan permission dari role
++              ini. Tindakan ini tidak bisa dibatalkan.
++            </AlertDialogDescription>
++          </AlertDialogHeader>
++          <AlertDialogFooter className="gap-2 mt-4">
++            <AlertDialogCancel className="rounded-xl text-xs">
++              Batal
++            </AlertDialogCancel>
++            <Button
++              variant="destructive"
++              onClick={handleDelete}
++              className="rounded-xl text-xs gap-1.5"
++            >
++              <Trash2 className="h-3.5 w-3.5" />
++              Hapus Role
++            </Button>
++          </AlertDialogFooter>
++        </AlertDialogContent>
++      </AlertDialog>
++    </div>
++  );
++}
+diff --git a/client/app/workspace/[id]/tasks/page.js b/client/app/workspace/[id]/tasks/page.js
+index f2a8468..2b82c4c 100644
+--- a/client/app/workspace/[id]/tasks/page.js
++++ b/client/app/workspace/[id]/tasks/page.js
+@@ -56,6 +56,7 @@ export default function TasksPage({ params }) {
+ 
+   // ── RBAC: Hanya owner, admin, dan ketua divisi yang bisa buat task ──
+   const userCanCreateTask = canCreateTask({
++    workspace: currentWorkspace,
+     role: currentWorkspace?.role,
+     divisions: scope.divisions,
+     userId: user?._id,
+@@ -891,6 +892,7 @@ export default function TasksPage({ params }) {
+         allDivisions={scope.divisions}
+         currentUserId={user?._id}
+         memberRole={currentWorkspace?.role}
++        memberWorkspace={currentWorkspace}
+         onUpdate={handleUpdateTask}
+         onDelete={handleDeleteTask}
+         onArchive={handleArchiveTask}
+diff --git a/client/components/app-sidebar.js b/client/components/app-sidebar.js
+index 0147f2a..8b05e77 100644
+--- a/client/components/app-sidebar.js
++++ b/client/components/app-sidebar.js
+@@ -5,6 +5,7 @@ import { useRouter, usePathname } from "next/navigation";
+ import Link from "next/link";
+ import { useAuth } from "@/contexts/auth-context";
+ import { useWorkspace } from "@/contexts/workspace-context";
++import { can } from "@/lib/permissions-catalog";
+ import { useWorkspaceDivisions } from "@/hooks/use-workspace-divisions";
+ import {
+   Sidebar,
+@@ -256,8 +257,8 @@ export function AppSidebar({ workspaceId, workspace, ...props }) {
+   const { divisions } = useWorkspaceDivisions(workspaceId);
+ 
+   const canAccessBM = useMemo(() => {
+-    const role = workspace?.role || currentWorkspace?.role;
+-    if (role === "owner" || role === "admin") return true;
++    const ws = workspace || currentWorkspace;
++    if (can(ws, "manageDivisionFinance")) return true;
+     if (!user || !divisions) return false;
+     const uid = user._id?.toString() || user.id?.toString();
+     const bmDiv = divisions.find(
+diff --git a/client/components/events/event-pipeline-tab.js b/client/components/events/event-pipeline-tab.js
+index 148afc9..bffc42b 100644
+--- a/client/components/events/event-pipeline-tab.js
++++ b/client/components/events/event-pipeline-tab.js
+@@ -206,6 +206,7 @@ export function EventPipelineTab({
+         allDivisions={allDivisions}
+         currentUserId={user?._id}
+         memberRole={memberRole}
++        memberWorkspace={workspace}
+         workspaceId={workspaceId}
+         onUpdate={handleUpdateTask}
+         onDelete={handleDeleteTask}
+diff --git a/client/components/kanban/tab-detail.js b/client/components/kanban/tab-detail.js
+index bee0c5d..d08022b 100644
+--- a/client/components/kanban/tab-detail.js
++++ b/client/components/kanban/tab-detail.js
+@@ -107,6 +107,7 @@ export function TabDetail({
+   allDivisions = [],
+   currentUserId,
+   memberRole = "member",
++  memberWorkspace = null,
+   onUpdate,
+   onWatch,
+   onUnwatch,
+@@ -231,11 +232,12 @@ export function TabDetail({
+   const canManage = useMemo(() => {
+     return canManageTask({
+       task,
++      workspace: memberWorkspace,
+       role: memberRole,
+       divisions: allDivisions?.length ? allDivisions : divisions,
+       userId: currentUserId,
+     });
+-  }, [task, memberRole, allDivisions, divisions, currentUserId]);
++  }, [task, memberWorkspace, memberRole, allDivisions, divisions, currentUserId]);
+ 
+   // Current assignee IDs
+   const assigneeIds = (task.assignees || []).map((a) =>
+diff --git a/client/components/kanban/task-detail-panel.js b/client/components/kanban/task-detail-panel.js
+index 963ce45..72a0294 100644
+--- a/client/components/kanban/task-detail-panel.js
++++ b/client/components/kanban/task-detail-panel.js
+@@ -63,6 +63,7 @@ export function TaskDetailPanel({
+   allDivisions = [],
+   currentUserId,
+   memberRole = "member",
++  memberWorkspace = null,
+   workspaceId,
+   onUpdate,
+   onDelete,
+@@ -179,6 +180,7 @@ export function TaskDetailPanel({
+ 
+   const canManage = canManageTask({
+     task,
++    workspace: memberWorkspace,
+     role: memberRole,
+     divisions: allDivisions?.length ? allDivisions : divisions,
+     userId: currentUserId,
+@@ -317,6 +319,7 @@ export function TaskDetailPanel({
+                       allDivisions={allDivisions}
+                       currentUserId={currentUserId}
+                       memberRole={memberRole}
++                      memberWorkspace={memberWorkspace}
+                       onUpdate={handleUpdate}
+                       onWatch={() => onWatch?.(task._id)}
+                       onUnwatch={() => onUnwatch?.(task._id)}
+diff --git a/client/contexts/workspace-context.js b/client/contexts/workspace-context.js
+index f3ded71..8096305 100644
+--- a/client/contexts/workspace-context.js
++++ b/client/contexts/workspace-context.js
+@@ -16,9 +16,12 @@ export function WorkspaceProvider({ children }) {
+   const { user } = useAuth();
+   const [workspaces, setWorkspaces] = useState({ active: [], archived: [] });
+   const [currentWorkspace, setCurrentWorkspaceState] = useState(null);
+-  const [members, setMembers] = useState([]);
++  const [ members, setMembers] = useState([]);
++  const [roles, setRoles] = useState([]);
++  const [rolesMeta, setRolesMeta] = useState(null);
+   const [loading, setLoading] = useState(false);
+-  const [membersLoading, setMembersLoading] = useState(false);
++  const [ membersLoading, setMembersLoading] = useState(false);
++  const [rolesLoading, setRolesLoading] = useState(false);
+ 
+   // Fetch all workspaces
+   const fetchWorkspaces = useCallback(async () => {
+@@ -208,6 +211,76 @@ export function WorkspaceProvider({ children }) {
+     [fetchMembers, setCurrentWorkspace],
+   );
+ 
++  // ── Role dinamis (RBAC ala Discord) ─────────────────────
++  const fetchRoles = useCallback(async (workspaceId) => {
++    if (!workspaceId) return [];
++    setRolesLoading(true);
++    try {
++      const { data } = await api.get(`/workspaces/${workspaceId}/roles`);
++      setRoles(data.data.roles);
++      setRolesMeta(data.data.meta);
++      return data.data;
++    } catch (error) {
++      console.error("Failed to fetch roles:", error);
++      return [];
++    } finally {
++      setRolesLoading(false);
++    }
++  }, []);
++
++  const createRole = useCallback(async (workspaceId, roleData) => {
++    const { data } = await api.post(
++      `/workspaces/${workspaceId}/roles`,
++      roleData,
++    );
++    await fetchRoles(workspaceId);
++    return data.data.role;
++  }, [fetchRoles]);
++
++  const updateRole = useCallback(
++    async (workspaceId, roleId, updates) => {
++      const { data } = await api.put(
++        `/workspaces/${workspaceId}/roles/${roleId}`,
++        updates,
++      );
++      await fetchRoles(workspaceId);
++      return data.data.role;
++    },
++    [fetchRoles],
++  );
++
++  const deleteRole = useCallback(
++    async (workspaceId, roleId) => {
++      await api.delete(`/workspaces/${workspaceId}/roles/${roleId}`);
++      await fetchRoles(workspaceId);
++      await fetchMembers(workspaceId);
++    },
++    [fetchRoles, fetchMembers],
++  );
++
++  const reorderRoles = useCallback(
++    async (workspaceId, order) => {
++      const { data } = await api.put(
++        `/workspaces/${workspaceId}/roles/reorder`,
++        { order },
++      );
++      setRoles(data.data.roles);
++      return data.data.roles;
++    },
++  );
++
++  const setMemberRoles = useCallback(
++    async (workspaceId, userId, roleIds) => {
++      const { data } = await api.put(
++        `/workspaces/${workspaceId}/roles/members/${userId}`,
++        { roles: roleIds },
++      );
++      await fetchMembers(workspaceId);
++      return data.data.member;
++    },
++    [fetchMembers],
++  );
++
+   // Auto-fetch workspaces when user is available
+   useEffect(() => {
+     if (user) {
+@@ -224,8 +297,11 @@ export function WorkspaceProvider({ children }) {
+         workspaces,
+         currentWorkspace,
+         members,
++        roles,
++        rolesMeta,
+         loading,
+         membersLoading,
++        rolesLoading,
+         fetchWorkspaces,
+         fetchWorkspace,
+         setCurrentWorkspace,
+@@ -241,6 +317,12 @@ export function WorkspaceProvider({ children }) {
+         removeMember,
+         leaveWorkspace,
+         transferOwnership,
++        fetchRoles,
++        createRole,
++        updateRole,
++        deleteRole,
++        reorderRoles,
++        setMemberRoles,
+       }}
+     >
+       {children}
+diff --git a/client/lib/permissions-catalog.js b/client/lib/permissions-catalog.js
+new file mode 100644
+index 0000000..9f305f1
+--- /dev/null
++++ b/client/lib/permissions-catalog.js
+@@ -0,0 +1,265 @@
++// client/lib/permissions-catalog.js
++//
++// Mirror dari server/src/config/permissions.js — sumber kebenaran tunggal
++// ada di server. Saat menambah permission baru, update KEDUA file ini.
++
++export const PERMISSION_CATALOG = [
++  {
++    key: "general",
++    label: "Umum",
++    permissions: [
++      {
++        key: "viewWorkspace",
++        label: "Lihat Workspace",
++        desc: "Melihat workspace, dashboard, dan profil member",
++      },
++      {
++        key: "manageWorkspace",
++        label: "Kelola Workspace",
++        desc: "Mengubah nama, deskripsi, dan logo workspace",
++      },
++      {
++        key: "archiveWorkspace",
++        label: "Arsipkan Workspace",
++        desc: "Mengarsipkan dan membatalkan arsip workspace",
++      },
++      {
++        key: "deleteWorkspace",
++        label: "Hapus Workspace",
++        desc: "Menghapus workspace secara permanen (soft delete)",
++        danger: true,
++      },
++    ],
++  },
++  {
++    key: "membership",
++    label: "Keanggotaan",
++    permissions: [
++      {
++        key: "viewMembers",
++        label: "Lihat Member",
++        desc: "Melihat daftar member beserta role-nya",
++      },
++      {
++        key: "inviteMembers",
++        label: "Undang Member",
++        desc: "Mengirim undangan via email dan link undangan",
++      },
++      {
++        key: "manageMembers",
++        label: "Kelola Member",
++        desc: "Mengubah peran dasar dan mengeluarkan member",
++        danger: true,
++      },
++      {
++        key: "manageRoles",
++        label: "Kelola Role",
++        desc: "Membuat, mengubah, menghapus role, dan menugaskan role ke member",
++        danger: true,
++      },
++      {
++        key: "transferOwnership",
++        label: "Transfer Kepemilikan",
++        desc: "Memindahkan kepemilikan workspace ke member lain",
++        danger: true,
++      },
++    ],
++  },
++  {
++    key: "tasks",
++    label: "Task & Kanban",
++    permissions: [
++      {
++        key: "viewTasks",
++        label: "Lihat Task",
++        desc: "Melihat daftar task, kanban, dan kalender",
++      },
++      {
++        key: "createTask",
++        label: "Buat Task",
++        desc: "Membuat task baru di workspace",
++      },
++      {
++        key: "manageTasks",
++        label: "Kelola Task",
++        desc: "Mengedit, mengarsipkan, dan menghapus task milik siapa pun",
++      },
++      {
++        key: "assignTasks",
++        label: "Assign Task",
++        desc: "Menugaskan task kepada member lain",
++      },
++    ],
++  },
++  {
++    key: "events",
++    label: "Event",
++    permissions: [
++      {
++        key: "viewEvents",
++        label: "Lihat Event",
++        desc: "Melihat daftar event dan detailnya",
++      },
++      {
++        key: "createEvent",
++        label: "Buat Event",
++        desc: "Membuat event baru di workspace",
++      },
++      {
++        key: "manageEvents",
++        label: "Kelola Event",
++        desc: "Mengedit dan menghapus event milik siapa pun",
++      },
++    ],
++  },
++  {
++    key: "ideas",
++    label: "Ide",
++    permissions: [
++      {
++        key: "viewIdeas",
++        label: "Lihat Ide",
++        desc: "Melihat papan ide dan voting",
++      },
++      {
++        key: "createIdea",
++        label: "Buat Ide",
++        desc: "Mengirim ide baru ke papan ide",
++      },
++      {
++        key: "manageIdeas",
++        label: "Kelola Ide",
++        desc: "Mengubah label dan menghapus ide milik siapa pun",
++      },
++    ],
++  },
++  {
++    key: "boards",
++    label: "Brainstorming",
++    permissions: [
++      {
++        key: "viewBoards",
++        label: "Lihat Papan",
++        desc: "Melihat papan brainstorming yang tersimpan",
++      },
++      {
++        key: "createBoard",
++        label: "Buat Papan",
++        desc: "Membuat papan brainstorming baru",
++      },
++      {
++        key: "manageBoards",
++        label: "Kelola Papan",
++        desc: "Mengedit dan menghapus papan milik siapa pun",
++      },
++    ],
++  },
++  {
++    key: "divisions",
++    label: "Divisi",
++    permissions: [
++      {
++        key: "viewDivisions",
++        label: "Lihat Divisi",
++        desc: "Melihat divisi dan anggotanya",
++      },
++      {
++        key: "manageDivisions",
++        label: "Kelola Divisi",
++        desc: "Membuat, mengedit divisi, dan mengelola anggotanya",
++      },
++      {
++        key: "manageDivisionFinance",
++        label: "Kelola Keuangan Divisi",
++        desc: "Mengelola kas, infaq, dan jamaah divisi",
++        danger: true,
++      },
++      {
++        key: "manageSpreadsheets",
++        label: "Kelola Spreadsheet",
++        desc: "Mengedit lembar pelacakan data divisi",
++      },
++    ],
++  },
++  {
++    key: "others",
++    label: "Lainnya",
++    permissions: [
++      {
++        key: "viewActivityLog",
++        label: "Lihat Log Aktivitas",
++        desc: "Melihat riwayat aktivitas workspace",
++      },
++      {
++        key: "createLabels",
++        label: "Buat Label",
++        desc: "Membuat label task baru",
++      },
++      {
++        key: "manageLabels",
++        label: "Kelola Label",
++        desc: "Mengubah dan menghapus label",
++      },
++      {
++        key: "exportData",
++        label: "Export Data",
++        desc: "Mengunduh data workspace ke berbagai format",
++      },
++      {
++        key: "useAI",
++        label: "Gunakan AI",
++        desc: "Menggunakan fitur AI chat dan aksi AI",
++      },
++      {
++        key: "manageIntegrations",
++        label: "Kelola Integrasi",
++        desc: "Mengelola integrasi WhatsApp dan pengaturan teknis lainnya",
++        danger: true,
++      },
++    ],
++  },
++];
++
++export const META_PERMISSIONS = [
++  {
++    key: "administrator",
++    label: "Administrator",
++    desc: "Membypass semua permission — akses penuh ke seluruh workspace",
++    danger: true,
++  },
++];
++
++export const ALL_PERMISSION_KEYS = [
++  ...PERMISSION_CATALOG.flatMap((c) => c.permissions.map((p) => p.key)),
++  ...META_PERMISSIONS.map((p) => p.key),
++];
++
++export const PERMISSION_LABELS = Object.fromEntries(
++  [...PERMISSION_CATALOG.flatMap((c) => c.permissions), ...META_PERMISSIONS].map(
++    (p) => [p.key, p.label],
++  ),
++);
++
++/**
++ * Cek apakah user punya permission.
++ * @param {string[]|Set|null} permissions - daftar permission efektif user
++ * @param {string} key - key permission
++ * @returns {boolean}
++ */
++export const hasPermission = (permissions, key) => {
++  if (!permissions) return false;
++  if (permissions.includes?.("administrator")) return true;
++  if (permissions instanceof Set) return permissions.has(key);
++  return Array.isArray(permissions) && permissions.includes(key);
++};
++
++/**
++ * Helper untuk gate UI berdasarkan permission workspace aktif.
++ * @param {{permissions?: string[], role?: string}} workspace - objek workspace
++ * @param {string} key - key permission
++ */
++export const can = (workspace, key) => {
++  if (!workspace) return false;
++  if (workspace.role === "owner") return true; // owner implisit
++  return hasPermission(workspace.permissions, key);
++};
+diff --git a/client/lib/permissions.js b/client/lib/permissions.js
+index e97d8a7..286ff06 100644
+--- a/client/lib/permissions.js
++++ b/client/lib/permissions.js
+@@ -4,6 +4,20 @@ export const ADMIN_ROLES = ["owner", "admin"];
+ 
+ export const isWorkspaceAdmin = (role) => ADMIN_ROLES.includes(role);
+ 
++/**
++ * Cek permission dinamis (RBAC ala Discord) — workspace aktif kini membawa
++ * `permissions` (array permission efektif dari server).
++ * Owner selalu lolos; "administrator" mem-bypass semuanya.
++ */
++export const hasPermission = (workspace, key) => {
++  if (!workspace) return false;
++  if (workspace.role === "owner") return true;
++  const perms = workspace.permissions;
++  if (!Array.isArray(perms)) return false;
++  if (perms.includes("administrator")) return true;
++  return perms.includes(key);
++};
++
+ export const getMemberUserId = (m) =>
+   (m?.userId?._id || m?.userId)?.toString?.() || String(m?.userId || "");
+ 
+@@ -27,11 +41,17 @@ export const getLeaderDivisionIds = (divisions = [], userId) =>
+ 
+ /**
+  * Cek apakah user boleh membuat task baru.
+- * - Owner & Admin: selalu boleh.
+- * - Ketua Divisi: boleh jika memimpin setidaknya 1 divisi.
+- * - Member biasa: tidak boleh.
++ * Prioritas: permission dinamis (createTask) → role lama → ketua divisi.
+  */
+-export const canCreateTask = ({ role, divisions = [], userId }) => {
++export const canCreateTask = ({
++  workspace,
++  role,
++  divisions = [],
++  userId,
++}) => {
++  if (workspace && Array.isArray(workspace.permissions)) {
++    return hasPermission(workspace, "createTask");
++  }
+   if (isWorkspaceAdmin(role)) return true;
+   const leaders = getLeaderDivisionIds(divisions, userId);
+   return leaders.length > 0;
+@@ -40,7 +60,16 @@ export const canCreateTask = ({ role, divisions = [], userId }) => {
+ /**
+  * Cek apakah user boleh mengelola penuh (edit data lengkap / hapus) task tertentu.
+  */
+-export const canManageTask = ({ task, role, divisions = [], userId }) => {
++export const canManageTask = ({
++  task,
++  workspace,
++  role,
++  divisions = [],
++  userId,
++}) => {
++  if (workspace && Array.isArray(workspace.permissions)) {
++    return hasPermission(workspace, "manageTasks");
++  }
+   if (isWorkspaceAdmin(role)) return true;
+   if (!task || !userId) return false;
+ 
+@@ -59,7 +88,15 @@ export const canManageTask = ({ task, role, divisions = [], userId }) => {
+ /**
+  * Cek apakah user boleh membuat event baru.
+  */
+-export const canCreateEvent = ({ role, divisions = [], userId }) => {
++export const canCreateEvent = ({
++  workspace,
++  role,
++  divisions = [],
++  userId,
++}) => {
++  if (workspace && Array.isArray(workspace.permissions)) {
++    return hasPermission(workspace, "createEvent");
++  }
+   if (isWorkspaceAdmin(role)) return true;
+   const leaders = getLeaderDivisionIds(divisions, userId);
+   return leaders.length > 0;
+@@ -68,7 +105,16 @@ export const canCreateEvent = ({ role, divisions = [], userId }) => {
+ /**
+  * Cek apakah user boleh mengelola penuh (edit data lengkap / hapus) event tertentu.
+  */
+-export const canManageEvent = ({ event, role, divisions = [], userId }) => {
++export const canManageEvent = ({
++  event,
++  workspace,
++  role,
++  divisions = [],
++  userId,
++}) => {
++  if (workspace && Array.isArray(workspace.permissions)) {
++    return hasPermission(workspace, "manageEvents");
++  }
+   if (isWorkspaceAdmin(role)) return true;
+   if (!event || !userId) return false;
+ 
+@@ -80,4 +126,3 @@ export const canManageEvent = ({ event, role, divisions = [], userId }) => {
+ 
+   return leaders.includes(eventDivId);
+ };
+-
+diff --git a/server/src/app.js b/server/src/app.js
+index fe191a2..7668bca 100644
+--- a/server/src/app.js
++++ b/server/src/app.js
+@@ -99,11 +99,13 @@ const eventPipelineRoutes = require("./routes/eventPipeline.routes");
+ const pipelineTemplateRoutes = require("./routes/pipelineTemplate.routes");
+ const embeddingRoutes = require("./routes/embedding.routes");
+ const copilotkitRoutes = require("./routes/copilotkit.routes");
++const workspaceRoleRoutes = require("./routes/workspaceRole.routes");
+ 
+ app.use("/api/auth", authRoutes);
+ // Mount copilotkit before /api/workspaces so /api/workspaces/:id/copilotkit is matched first
+ app.use("/api/workspaces/:id/copilotkit", copilotkitRoutes);
+ app.use("/api/workspaces", workspaceRoutes);
++app.use("/api/workspaces/:id/roles", workspaceRoleRoutes);
+ app.use("/api/users", userRoutes);
+ app.use("/api/workspaces/:id/tasks", taskRoutes);
+ app.use("/api/workspaces/:id/labels", labelRoutes);
+diff --git a/server/src/config/permissions.js b/server/src/config/permissions.js
+new file mode 100644
+index 0000000..e30f9d4
+--- /dev/null
++++ b/server/src/config/permissions.js
+@@ -0,0 +1,348 @@
++/**
++ * ──────────────────────────────────────────────────────────────
++ *  KATALOG PERMISSION (RBAC dinamis ala Discord)
++ * ──────────────────────────────────────────────────────────────
++ *  Sumber kebenaran tunggal untuk daftar permission yang tersedia.
++ *  Client punya mirror di client/lib/permissions-catalog.js —
++ *  keduanya harus di-update bersamaan saat menambah permission baru.
++ *
++ *  Setiap permission:
++ *   - key   : identifier unik yang disimpan di WorkspaceRole.permissions
++ *   - label : nama yang ditampilkan ke user (Bahasa Indonesia)
++ *   - desc  : penjelasan singkat untuk user
++ *   - danger: true → permission berbahaya (ditampilkan dengan warna khusus)
++ */
++
++const PERMISSION_CATALOG = [
++  {
++    key: "general",
++    label: "Umum",
++    permissions: [
++      {
++        key: "viewWorkspace",
++        label: "Lihat Workspace",
++        desc: "Melihat workspace, dashboard, dan profil member",
++      },
++      {
++        key: "manageWorkspace",
++        label: "Kelola Workspace",
++        desc: "Mengubah nama, deskripsi, dan logo workspace",
++      },
++      {
++        key: "archiveWorkspace",
++        label: "Arsipkan Workspace",
++        desc: "Mengarsipkan dan membatalkan arsip workspace",
++      },
++      {
++        key: "deleteWorkspace",
++        label: "Hapus Workspace",
++        desc: "Menghapus workspace secara permanen (soft delete)",
++        danger: true,
++      },
++    ],
++  },
++  {
++    key: "membership",
++    label: "Keanggotaan",
++    permissions: [
++      {
++        key: "viewMembers",
++        label: "Lihat Member",
++        desc: "Melihat daftar member beserta role-nya",
++      },
++      {
++        key: "inviteMembers",
++        label: "Undang Member",
++        desc: "Mengirim undangan via email dan link undangan",
++      },
++      {
++        key: "manageMembers",
++        label: "Kelola Member",
++        desc: "Mengubah peran dasar dan mengeluarkan member",
++        danger: true,
++      },
++      {
++        key: "manageRoles",
++        label: "Kelola Role",
++        desc: "Membuat, mengubah, menghapus role, dan menugaskan role ke member",
++        danger: true,
++      },
++      {
++        key: "transferOwnership",
++        label: "Transfer Kepemilikan",
++        desc: "Memindahkan kepemilikan workspace ke member lain",
++        danger: true,
++      },
++    ],
++  },
++  {
++    key: "tasks",
++    label: "Task & Kanban",
++    permissions: [
++      {
++        key: "viewTasks",
++        label: "Lihat Task",
++        desc: "Melihat daftar task, kanban, dan kalender",
++      },
++      {
++        key: "createTask",
++        label: "Buat Task",
++        desc: "Membuat task baru di workspace",
++      },
++      {
++        key: "manageTasks",
++        label: "Kelola Task",
++        desc: "Mengedit, mengarsipkan, dan menghapus task milik siapa pun",
++      },
++      {
++        key: "assignTasks",
++        label: "Assign Task",
++        desc: "Menugaskan task kepada member lain",
++      },
++    ],
++  },
++  {
++    key: "events",
++    label: "Event",
++    permissions: [
++      {
++        key: "viewEvents",
++        label: "Lihat Event",
++        desc: "Melihat daftar event dan detailnya",
++      },
++      {
++        key: "createEvent",
++        label: "Buat Event",
++        desc: "Membuat event baru di workspace",
++      },
++      {
++        key: "manageEvents",
++        label: "Kelola Event",
++        desc: "Mengedit dan menghapus event milik siapa pun",
++      },
++    ],
++  },
++  {
++    key: "ideas",
++    label: "Ide",
++    permissions: [
++      {
++        key: "viewIdeas",
++        label: "Lihat Ide",
++        desc: "Melihat papan ide dan voting",
++      },
++      {
++        key: "createIdea",
++        label: "Buat Ide",
++        desc: "Mengirim ide baru ke papan ide",
++      },
++      {
++        key: "manageIdeas",
++        label: "Kelola Ide",
++        desc: "Mengubah label dan menghapus ide milik siapa pun",
++      },
++    ],
++  },
++  {
++    key: "boards",
++    label: "Brainstorming",
++    permissions: [
++      {
++        key: "viewBoards",
++        label: "Lihat Papan",
++        desc: "Melihat papan brainstorming yang tersimpan",
++      },
++      {
++        key: "createBoard",
++        label: "Buat Papan",
++        desc: "Membuat papan brainstorming baru",
++      },
++      {
++        key: "manageBoards",
++        label: "Kelola Papan",
++        desc: "Mengedit dan menghapus papan milik siapa pun",
++      },
++    ],
++  },
++  {
++    key: "divisions",
++    label: "Divisi",
++    permissions: [
++      {
++        key: "viewDivisions",
++        label: "Lihat Divisi",
++        desc: "Melihat divisi dan anggotanya",
++      },
++      {
++        key: "manageDivisions",
++        label: "Kelola Divisi",
++        desc: "Membuat, mengedit divisi, dan mengelola anggotanya",
++      },
++      {
++        key: "manageDivisionFinance",
++        label: "Kelola Keuangan Divisi",
++        desc: "Mengelola kas, infaq, dan jamaah divisi",
++        danger: true,
++      },
++      {
++        key: "manageSpreadsheets",
++        label: "Kelola Spreadsheet",
++        desc: "Mengedit lembar pelacakan data divisi",
++      },
++    ],
++  },
++  {
++    key: "others",
++    label: "Lainnya",
++    permissions: [
++      {
++        key: "viewActivityLog",
++        label: "Lihat Log Aktivitas",
++        desc: "Melihat riwayat aktivitas workspace",
++      },
++      {
++        key: "createLabels",
++        label: "Buat Label",
++        desc: "Membuat label task baru",
++      },
++      {
++        key: "manageLabels",
++        label: "Kelola Label",
++        desc: "Mengubah dan menghapus label",
++      },
++      {
++        key: "exportData",
++        label: "Export Data",
++        desc: "Mengunduh data workspace ke berbagai format",
++      },
++      {
++        key: "useAI",
++        label: "Gunakan AI",
++        desc: "Menggunakan fitur AI chat dan aksi AI",
++      },
++      {
++        key: "manageIntegrations",
++        label: "Kelola Integrasi",
++        desc: "Mengelola integrasi WhatsApp dan pengaturan teknis lainnya",
++        danger: true,
++      },
++    ],
++  },
++];
++
++// ── Permission meta (tidak masuk kategori, ditampilkan terpisah) ──
++const META_PERMISSIONS = [
++  {
++    key: "administrator",
++    label: "Administrator",
++    desc: "Membypass semua permission — akses penuh ke seluruh workspace",
++    danger: true,
++  },
++];
++
++// Flatten semua key permission yang valid
++const ALL_PERMISSION_KEYS = [
++  ...PERMISSION_CATALOG.flatMap((c) => c.permissions.map((p) => p.key)),
++  ...META_PERMISSIONS.map((p) => p.key),
++];
++
++const PERMISSION_LABELS = Object.fromEntries(
++  [
++    ...PERMISSION_CATALOG.flatMap((c) => c.permissions),
++    ...META_PERMISSIONS,
++  ].map((p) => [p.key, p.label]),
++);
++
++/**
++ * Validasi: apakah key permission dikenal?
++ */
++const isValidPermissionKey = (key) =>
++  ALL_PERMISSION_KEYS.includes(key);
++
++/**
++ * Validasi array permission: semua key harus dikenal, tanpa duplikat.
++ * Return array bersih atau throw Error.
++ */
++const sanitizePermissions = (perms) => {
++  if (!Array.isArray(perms)) {
++    throw new Error("permissions harus berupa array of string");
++  }
++  const seen = new Set();
++  const clean = [];
++  for (const key of perms) {
++    if (typeof key !== "string" || !isValidPermissionKey(key)) {
++      throw new Error(`Permission tidak dikenal: ${key}`);
++    }
++    if (!seen.has(key)) {
++      seen.add(key);
++      clean.push(key);
++    }
++  }
++  return clean;
++};
++
++// ──────────────────────────────────────────────────────────────
++//  PRESET — permission dasar per role lama (owner/admin/member/guest)
++//  Menjaga kompatibilitas penuh dengan data lama: member yang belum
++//  punya role baru tetap punya kemampuan yang sama seperti sebelumnya.
++// ──────────────────────────────────────────────────────────────
++const BASELINE_PERMISSIONS = [
++  // Setara akses "lihat" yang selama ini diberikan ke semua member
++  "viewWorkspace",
++  "viewMembers",
++  "viewTasks",
++  "viewEvents",
++  "viewIdeas",
++  "viewBoards",
++  "viewDivisions",
++  "viewActivityLog",
++];
++
++const LEGACY_PRESETS = {
++  guest: [],
++  member: [
++    ...BASELINE_PERMISSIONS,
++    "createTask",
++    "manageTasks",
++    "assignTasks",
++    "createEvent",
++    "manageEvents",
++    "createIdea",
++    "manageIdeas",
++    "createBoard",
++    "manageBoards",
++    "manageDivisions",
++    "manageDivisionFinance",
++    "manageSpreadsheets",
++    "createLabels",
++    "exportData",
++    "useAI",
++  ],
++  admin: [
++    // Semua permission kecuali: administrator, deleteWorkspace,
++    // transferOwnership, manageIntegrations (tetap owner-only seperti dulu)
++    ...ALL_PERMISSION_KEYS.filter(
++      (k) =>
++        !["administrator", "deleteWorkspace", "transferOwnership", "manageIntegrations"].includes(
++          k,
++        ),
++    ),
++  ],
++  owner: [...ALL_PERMISSION_KEYS],
++};
++
++// Kekuatan hierarki virtual per role lama (untuk pembanding posisi role baru)
++// Custom role bernilai 1..N; member(10) < admin(1000) < owner(Infinity)
++const LEGACY_POWER = { guest: 0, member: 10, admin: 1000 };
++
++module.exports = {
++  PERMISSION_CATALOG,
++  META_PERMISSIONS,
++  ALL_PERMISSION_KEYS,
++  PERMISSION_LABELS,
++  isValidPermissionKey,
++  sanitizePermissions,
++  BASELINE_PERMISSIONS,
++  LEGACY_PRESETS,
++  LEGACY_POWER,
++};
+diff --git a/server/src/controllers/role.controller.js b/server/src/controllers/role.controller.js
+new file mode 100644
+index 0000000..569ac74
+--- /dev/null
++++ b/server/src/controllers/role.controller.js
+@@ -0,0 +1,525 @@
++const mongoose = require("mongoose");
++const WorkspaceRole = require("../models/WorkspaceRole");
++const WorkspaceMember = require("../models/WorkspaceMember");
++const AppError = require("../utils/AppError");
++const catchAsync = require("../utils/catchAsync");
++const ActivityLogService = require("../services/activityLog.service");
++const rbacService = require("../services/rbac.service");
++const {
++  PERMISSION_CATALOG,
++  META_PERMISSIONS,
++  ALL_PERMISSION_KEYS,
++  sanitizePermissions,
++} = require("../config/permissions");
++
++const HEX_COLOR_RE = /^#([0-9A-Fa-f]{6})$/;
++
++// ──────────────────────────────────────────────
++// Helper: serialize role + jumlah member
++// ──────────────────────────────────────────────
++const serializeRole = (role, memberCount) => ({
++  _id: role._id,
++  name: role.name,
++  color: role.color,
++  position: role.position,
++  permissions: role.permissions || [],
++  isDefaultRole: role.isDefaultRole,
++  isSystem: role.isSystem,
++  memberCount: memberCount ?? 0,
++  createdAt: role.createdAt,
++  updatedAt: role.updatedAt,
++});
++
++const countRoleUsage = async (workspaceId) => {
++  const counts = await WorkspaceMember.aggregate([
++    { $match: { workspaceId } },
++    { $unwind: { path: "$roles", preserveNullAndEmptyArrays: false } },
++    { $group: { _id: "$roles", count: { $sum: 1 } } },
++  ]);
++  return Object.fromEntries(counts.map((c) => [c._id.toString(), c.count]));
++};
++
++/**
++ * Guard hierarki ala Discord: actor hanya boleh mengubah role yang
++ * posisinya LEBIH RENDAH daripada kekuatannya sendiri (owner bypass).
++ */
++const assertRoleBelowPower = (rbac, role) => {
++  if (rbac.isOwner) return;
++  if (role.isDefaultRole) return; // @everyone posisi 0, boleh diubah permission-nya
++  if ((role.position ?? 0) >= rbac.power) {
++    throw new AppError(
++      "Kamu tidak bisa mengubah role dengan hierarki setara atau lebih tinggi daripada kamu",
++      403,
++    );
++  }
++};
++
++// ──────────────────────────────────────────────
++// GET /api/workspaces/:id/roles — list role + katalog meta
++// ──────────────────────────────────────────────
++exports.listRoles = catchAsync(async (req, res) => {
++  const workspaceId = req.workspace._id;
++  const rbac = req.rbac;
++
++  const [roles, usageCounts, totalMembers] = await Promise.all([
++    WorkspaceRole.listByWorkspace(workspaceId),
++    countRoleUsage(workspaceId),
++    WorkspaceMember.countMembers(workspaceId),
++  ]);
++
++  const data = roles.map((role) =>
++    serializeRole(
++      role,
++      role.isDefaultRole ? totalMembers : (usageCounts[role._id.toString()] || 0),
++    ),
++  );
++
++  res.status(200).json({
++    status: "success",
++    data: {
++      roles: data,
++      meta: {
++        isOwner: rbac.isOwner,
++        power: Number.isFinite(rbac.power) ? rbac.power : null,
++        totalMembers,
++      },
++    },
++  });
++});
++
++// ──────────────────────────────────────────────
++// GET /api/workspaces/:id/roles/catalog — katalog permission
++// ──────────────────────────────────────────────
++exports.getPermissionCatalog = (req, res) => {
++  res.status(200).json({
++    status: "success",
++    data: {
++      categories: PERMISSION_CATALOG,
++      metaPermissions: META_PERMISSIONS,
++      allKeys: ALL_PERMISSION_KEYS,
++    },
++  });
++};
++
++// ──────────────────────────────────────────────
++// POST /api/workspaces/:id/roles — buat role baru
++// Body: { name, color?, permissions? }
++// ──────────────────────────────────────────────
++exports.createRole = catchAsync(async (req, res, next) => {
++  const { name, color, permissions } = req.body;
++  const workspace = req.workspace;
++  const rbac = req.rbac;
++
++  if (!name || !name.trim()) {
++    return next(new AppError("Nama role harus diisi", 400));
++  }
++  if (name.trim().toLowerCase() === "@everyone") {
++    return next(
++      new AppError("Nama @everyone hanya untuk role default", 400),
++    );
++  }
++
++  // Nama harus unik per workspace (case-insensitive)
++  const clash = await WorkspaceRole.findOne({
++    workspaceId: workspace._id,
++    nameLower: name.trim().toLowerCase(),
++  });
++  if (clash) {
++    return next(new AppError("Sudah ada role dengan nama itu", 409));
++  }
++
++  let permissionList = [];
++  try {
++    permissionList = sanitizePermissions(permissions || []);
++  } catch (err) {
++    return next(new AppError(err.message, 400));
++  }
++
++  if (color !== undefined && !HEX_COLOR_RE.test(color)) {
++    return next(new AppError("Format warna harus hex (contoh: #FF5733)", 400));
++  }
++
++  // Role baru ditempatkan paling bawah (di atas @everyone) — ala Discord
++  const lowest = await WorkspaceRole.findOne({
++    workspaceId: workspace._id,
++    isDefaultRole: false,
++  }).sort({ position: 1 });
++  const position = Math.max(1, (lowest?.position ?? 2) - 1);
++
++  // Guard: permission yang memberi akses lebih tinggi dari kekuatan actor
++  if (!rbac.isOwner && permissionList.includes("administrator")) {
++    return next(
++      new AppError(
++        "Kamu tidak bisa memberi permission Administrator ke role baru",
++        403,
++      ),
++    );
++  }
++
++  const role = await WorkspaceRole.create({
++    workspaceId: workspace._id,
++    name: name.trim(),
++    color: color || "#99AAB5",
++    position,
++    permissions: permissionList,
++    createdBy: req.user.id,
++  });
++
++  ActivityLogService.log({
++    workspaceId: workspace._id,
++    actorId: req.user.id,
++    action: "role.created",
++    targetType: "role",
++    targetId: role._id,
++    targetName: role.name,
++    details: { newValue: `${role.name} (#${role.color})` },
++  });
++
++  res.status(201).json({
++    status: "success",
++    data: { role: serializeRole(role, 0) },
++  });
++});
++
++// ──────────────────────────────────────────────
++// PUT /api/workspaces/:id/roles/reorder — susun ulang posisi role
++// Body: { order: [roleId, roleId, ...] } (urutan dari paling atas)
++// ──────────────────────────────────────────────
++exports.reorderRoles = catchAsync(async (req, res, next) => {
++  const { order } = req.body;
++  const workspaceId = req.workspace._id;
++  const rbac = req.rbac;
++
++  if (!Array.isArray(order) || order.length === 0) {
++    return next(new AppError("Urutan role (array) harus diisi", 400));
++  }
++
++  const roles = await WorkspaceRole.find({ workspaceId });
++  const roleMap = new Map(roles.map((r) => [r._id.toString(), r]));
++
++  // Validasi semua id valid & milik workspace ini
++  const seen = new Set();
++  const orderedCustom = [];
++  for (const id of order) {
++    const key = String(id);
++    const role = roleMap.get(key);
++    if (!role) {
++      return next(new AppError(`Role ${id} tidak ditemukan`, 404));
++    }
++    if (role.isDefaultRole) {
++      continue; // @everyone selalu di posisi 0
++    }
++    if (seen.has(key)) {
++      return next(new AppError("Role duplikat dalam urutan", 400));
++    }
++    seen.add(key);
++    orderedCustom.push(role);
++  }
++
++  // Guard hierarki: tidak boleh memindahkan role ke posisi ≥ kekuatan sendiri
++  if (!rbac.isOwner) {
++    const newPositionFloor = orderedCustom.length; // posisi tertinggi baru
++    for (const role of orderedCustom) {
++      if (role.position >= rbac.power || newPositionFloor >= rbac.power) {
++        return next(
++          new AppError(
++            "Kamu tidak bisa menempatkan role setara atau lebih tinggi daripada hierarki kamu",
++            403,
++          ),
++        );
++      }
++    }
++  }
++
++  // Posisi baru: paling atas = jumlah role custom, turun sampai 1
++  const bulk = orderedCustom.map((role, index) => ({
++    updateOne: {
++      filter: { _id: role._id },
++      update: { $set: { position: orderedCustom.length - index } },
++    },
++  }));
++  if (bulk.length > 0) {
++    await WorkspaceRole.bulkWrite(bulk);
++  }
++
++  ActivityLogService.log({
++    workspaceId,
++    actorId: req.user.id,
++    action: "role.reordered",
++    targetType: "role",
++    targetId: workspaceId,
++    targetName: "Roles",
++    details: { newValue: orderedCustom.map((r) => r.name).join(" > ") },
++  });
++
++  const updated = await WorkspaceRole.listByWorkspace(workspaceId);
++  const totalMembers = await WorkspaceMember.countMembers(workspaceId);
++  const usageCounts = await countRoleUsage(workspaceId);
++
++  res.status(200).json({
++    status: "success",
++    data: {
++      roles: updated.map((r) =>
++        serializeRole(
++          r,
++          r.isDefaultRole ? totalMembers : (usageCounts[r._id.toString()] || 0),
++        ),
++      ),
++    },
++  });
++});
++
++// ──────────────────────────────────────────────
++// PUT /api/workspaces/:id/roles/:roleId — update role
++// Body: { name?, color?, permissions? }
++// ──────────────────────────────────────────────
++exports.updateRole = catchAsync(async (req, res, next) => {
++  const { roleId } = req.params;
++  const { name, color, permissions } = req.body;
++  const workspaceId = req.workspace._id;
++  const rbac = req.rbac;
++
++  const role = await WorkspaceRole.findOne({
++    _id: roleId,
++    workspaceId,
++  });
++  if (!role) {
++    return next(new AppError("Role tidak ditemukan", 404));
++  }
++
++  // Guard hierarki Discord
++  try {
++    assertRoleBelowPower(rbac, role);
++  } catch (err) {
++    return next(err);
++  }
++
++  // ── Validasi & apply per field ──
++  if (name !== undefined) {
++    if (role.isDefaultRole) {
++      return next(
++        new AppError("Nama role default tidak bisa diubah", 400),
++      );
++    }
++    if (!name.trim()) {
++      return next(new AppError("Nama role tidak boleh kosong", 400));
++    }
++    const clash = await WorkspaceRole.findOne({
++      workspaceId,
++      nameLower: name.trim().toLowerCase(),
++      _id: { $ne: role._id },
++    });
++    if (clash) {
++      return next(new AppError("Sudah ada role dengan nama itu", 409));
++    }
++    role.name = name.trim();
++  }
++
++  if (color !== undefined) {
++    if (!HEX_COLOR_RE.test(color)) {
++      return next(
++        new AppError("Format warna harus hex (contoh: #FF5733)", 400),
++      );
++    }
++    role.color = color;
++  }
++
++  if (permissions !== undefined) {
++    let permissionList;
++    try {
++      permissionList = sanitizePermissions(permissions);
++    } catch (err) {
++      return next(new AppError(err.message, 400));
++    }
++    // Guard: memberi permission Administrator hanya oleh owner
++    if (
++      !rbac.isOwner &&
++      permissionList.includes("administrator") &&
++      !role.permissions.includes("administrator")
++    ) {
++      return next(
++        new AppError(
++          "Hanya Owner yang bisa memberi permission Administrator",
++          403,
++        ),
++      );
++    }
++    role.permissions = permissionList;
++  }
++
++  await role.save();
++
++  ActivityLogService.log({
++    workspaceId,
++    actorId: req.user.id,
++    action: "role.updated",
++    targetType: "role",
++    targetId: role._id,
++    targetName: role.name,
++    details: { field: "permissions/color/name" },
++  });
++
++  const usageCounts = await countRoleUsage(workspaceId);
++  res.status(200).json({
++    status: "success",
++    data: {
++      role: serializeRole(
++        role,
++        role.isDefaultRole
++          ? await WorkspaceMember.countMembers(workspaceId)
++          : usageCounts[role._id.toString()] || 0,
++      ),
++    },
++  });
++});
++
++// ──────────────────────────────────────────────
++// DELETE /api/workspaces/:id/roles/:roleId — hapus role
++// ──────────────────────────────────────────────
++exports.deleteRole = catchAsync(async (req, res, next) => {
++  const { roleId } = req.params;
++  const workspaceId = req.workspace._id;
++  const rbac = req.rbac;
++
++  const role = await WorkspaceRole.findOne({ _id: roleId, workspaceId });
++  if (!role) {
++    return next(new AppError("Role tidak ditemukan", 404));
++  }
++  if (role.isDefaultRole || role.isSystem) {
++    return next(new AppError("Role default @everyone tidak bisa dihapus", 400));
++  }
++
++  try {
++    assertRoleBelowPower(rbac, role);
++  } catch (err) {
++    return next(err);
++  }
++
++  const roleName = role.name;
++  await WorkspaceRole.deleteOne({ _id: role._id });
++
++  // Bersihkan referensi di membership semua member
++  await WorkspaceMember.updateMany(
++    { workspaceId },
++    { $pull: { roles: role._id } },
++  );
++
++  ActivityLogService.log({
++    workspaceId,
++    actorId: req.user.id,
++    action: "role.deleted",
++    targetType: "role",
++    targetId: role._id,
++    targetName: roleName,
++  });
++
++  res.status(200).json({
++    status: "success",
++    message: `Role "${roleName}" berhasil dihapus`,
++  });
++});
++
++// ──────────────────────────────────────────────
++// PUT /api/workspaces/:id/roles/members/:userId
++// Set role yang ditugaskan ke member. Body: { roles: [roleId, ...] }
++// ──────────────────────────────────────────────
++exports.setMemberRoles = catchAsync(async (req, res, next) => {
++  const { userId: targetUserId } = req.params;
++  const { roles: requestedRoleIds } = req.body;
++  const workspaceId = req.workspace._id;
++  const rbac = req.rbac;
++
++  if (!Array.isArray(requestedRoleIds)) {
++    return next(new AppError("roles harus berupa array", 400));
++  }
++
++  if (targetUserId === req.user.id) {
++    return next(new AppError("Tidak bisa mengubah role sendiri", 400));
++  }
++
++  // Membership target + konteks hierarkinya
++  const targetMembership = await WorkspaceMember.findMembership(
++    workspaceId,
++    targetUserId,
++  );
++  if (!targetMembership) {
++    return next(new AppError("User bukan member workspace ini", 404));
++  }
++
++  const targetRbac = await rbacService.resolveMemberContext(
++    req.workspace,
++    targetMembership,
++  );
++
++  // Tidak boleh mengelola member dengan kekuatan setara / lebih tinggi
++  if (rbac.power <= targetRbac.power) {
++    return next(
++      new AppError(
++        "Kamu tidak bisa mengubah role member dengan hierarki setara atau lebih tinggi",
++        403,
++      ),
++    );
++  }
++
++  // Validasi semua roleId
++  const roleDocs = [];
++  for (const id of requestedRoleIds) {
++    const role = await WorkspaceRole.findOne({
++      _id: id,
++      workspaceId,
++    });
++    if (!role) {
++      return next(new AppError(`Role ${id} tidak ditemukan`, 404));
++    }
++    if (role.isDefaultRole) {
++      continue; // default role implisit — tidak disimpan per member
++    }
++    // Guard: tidak boleh menugaskan role yang setara/lebih tinggi dari kekuatan sendiri
++    if (!rbac.isOwner && (role.position ?? 0) >= rbac.power) {
++      return next(
++        new AppError(
++          `Kamu tidak bisa menugaskan role "${role.name}" (hierarkinya setara atau lebih tinggi daripada kamu)`,
++          403,
++        ),
++      );
++    }
++    roleDocs.push(role._id);
++  }
++
++  targetMembership.roles = roleDocs;
++  await targetMembership.save();
++
++  ActivityLogService.log({
++    workspaceId,
++    actorId: req.user.id,
++    action: "member.roles_changed",
++    targetType: "workspace",
++    targetId: workspaceId,
++    targetName: req.workspace.name,
++    details: {
++      newValue: `${targetMembership.userId}: ${roleDocs.length} role ditugaskan`,
++    },
++  });
++
++  // Respon dengan membership + roles ter-populate
++  const populated = await WorkspaceMember.findMembership(
++    workspaceId,
++    targetUserId,
++  ).populate("roles", "name color position isDefaultRole");
++
++  res.status(200).json({
++    status: "success",
++    data: {
++      member: {
++        userId: targetUserId,
++        roles: (populated.roles || []).map((r) => ({
++          _id: r._id,
++          name: r.name,
++          color: r.color,
++          position: r.position,
++          isDefaultRole: r.isDefaultRole,
++        })),
++      },
++    },
++  });
++});
+diff --git a/server/src/controllers/workspace.controller.js b/server/src/controllers/workspace.controller.js
+index 34d14a2..550096a 100644
+--- a/server/src/controllers/workspace.controller.js
++++ b/server/src/controllers/workspace.controller.js
+@@ -1,6 +1,7 @@
+ const mongoose = require("mongoose");
+ const Workspace = require("../models/Workspace");
+ const WorkspaceMember = require("../models/WorkspaceMember");
++const WorkspaceRole = require("../models/WorkspaceRole");
+ const WorkspaceInvitation = require("../models/WorkspaceInvitation");
+ const User = require("../models/User");
+ const emailService = require("../services/email.service");
+@@ -9,6 +10,7 @@ const catchAsync = require("../utils/catchAsync");
+ const ActivityLogService = require("../services/activityLog.service");
+ const NotificationService = require("../services/notification.service");
+ const EmbeddingService = require("../services/embedding.service");
++const rbacService = require("../services/rbac.service");
+ 
+ // ──────────────────────────────────────────────
+ // GET /api/workspaces — Daftar workspace user
+@@ -45,7 +47,7 @@ exports.listWorkspaces = catchAsync(async (req, res) => {
+ 
+   const memberCountMap = {};
+   memberCounts.forEach((mc) => {
+-    memberCountMap[mc._id.toString()] = mc.count;
++    memberCountMap[ mc._id.toString()] = mc.count;
+   });
+ 
+   const enriched = result.map((ws) => ({
+@@ -97,6 +99,9 @@ exports.createWorkspace = catchAsync(async (req, res, next) => {
+     joinedAt: new Date(),
+   });
+ 
++  // Provisioning role default "@everyone" untuk RBAC dinamis
++  await WorkspaceRole.ensureDefaultRole(workspace._id);
++
+   res.status(201).json({
+     status: "success",
+     data: {
+@@ -111,6 +116,7 @@ exports.createWorkspace = catchAsync(async (req, res, next) => {
+ exports.getWorkspace = catchAsync(async (req, res) => {
+   const workspace = req.workspace; // dari RBAC middleware
+   const memberCount = await WorkspaceMember.countMembers(workspace._id);
++  const rbac = req.rbac;
+ 
+   res.status(200).json({
+     status: "success",
+@@ -119,6 +125,9 @@ exports.getWorkspace = catchAsync(async (req, res) => {
+         ...workspace.toObject(),
+         memberCount,
+         role: req.workspaceMember.role,
++        // ── RBAC dinamis: role & permission efektif user ──
++        roles: rbacService.serializeRoles(rbac.roles),
++        permissions: rbacService.getEffectivePermissionList(rbac),
+       },
+     },
+   });
+@@ -250,6 +259,7 @@ exports.listMembers = catchAsync(async (req, res) => {
+   const members = await WorkspaceMember.find({ workspaceId })
+     .populate("userId", "name email avatar lastActiveAt")
+     .populate("invitedBy", "name")
++    .populate("roles", "name color position isDefaultRole isSystem")
+     .sort({ role: 1, joinedAt: 1 })
+     .lean();
+ 
+@@ -262,6 +272,17 @@ exports.listMembers = catchAsync(async (req, res) => {
+     avatar: m.userId?.avatar,
+     lastActiveAt: m.userId?.lastActiveAt,
+     role: m.role,
++    // Role dinamis (di luar role default implisit @everyone)
++    roles: (m.roles || [])
++      .filter((r) => !r.isDefaultRole)
++      .sort((a, b) => (b.position ?? 0) - (a.position ?? 0))
++      .map((r) => ({
++        _id: r._id,
++        name: r.name,
++        color: r.color,
++        position: r.position,
++        isDefaultRole: r.isDefaultRole,
++      })),
+     joinedAt: m.joinedAt,
+     invitedBy: m.invitedBy?.name || null,
+   }));
+diff --git a/server/src/middlewares/rbac.js b/server/src/middlewares/rbac.js
+index 491fccb..fa7be1a 100644
+--- a/server/src/middlewares/rbac.js
++++ b/server/src/middlewares/rbac.js
+@@ -1,16 +1,64 @@
+ const WorkspaceMember = require("../models/WorkspaceMember");
+ const Workspace = require("../models/Workspace");
+ const AppError = require("../utils/AppError");
++const rbacService = require("../services/rbac.service");
++const { isValidPermissionKey } = require("../config/permissions");
+ 
+ /**
+- * Middleware: Verifikasi user adalah member workspace dengan role tertentu
++ * ──────────────────────────────────────────────────────────────
++ *  Helper internal: muat workspace + membership + konteks RBAC
++ * ──────────────────────────────────────────────────────────────
++ */
++const loadContext = async (req) => {
++  const workspaceId = req.params.id || req.params.workspaceId;
++  const userId = req.user.id;
++
++  if (!workspaceId) {
++    throw new AppError("Workspace ID diperlukan", 400);
++  }
++
++  // Cek workspace exists
++  const workspace = await Workspace.findById(workspaceId);
++  if (!workspace) {
++    throw new AppError("Workspace tidak ditemukan", 404);
++  }
++
++  // Cek membership
++  const membership = await WorkspaceMember.findMembership(
++    workspaceId,
++    userId,
++  );
++  if (!membership) {
++    throw new AppError("Kamu bukan member workspace ini", 403);
++  }
++
++  // Resolve konteks RBAC (permission dinamis)
++  const rbac = await rbacService.resolveMemberContext(workspace, membership);
++
++  // Attach ke request untuk dipakai di controller
++  req.workspace = workspace;
++  req.workspaceMember = membership;
++  req.rbac = rbac;
++
++  return { workspace, membership, rbac };
++};
++
++/**
++ * ──────────────────────────────────────────────────────────────
++ *  Middleware: Verifikasi user adalah member workspace
++ *  (mode lama, kompatibel dengan guard role lama)
++ *
++ *  @param  {...string} allowedRoles - Role lama yang diizinkan (kosong = semua member)
+  *
+- * @param  {...string} allowedRoles - Role yang diizinkan (kosong = semua member)
++ *  Perilaku:
++ *    workspaceMember()                    → semua member bisa akses
++ *    workspaceMember("owner", "admin")    → role lama owner/admin,
++ *                                           ATAU owner workspace,
++ *                                           ATAU punya permission "administrator"
+  *
+- * Contoh penggunaan:
+- *   workspaceMember()                    → semua member bisa akses
+- *   workspaceMember("owner", "admin")    → hanya owner dan admin
+- *   workspaceMember("owner")             → hanya owner
++ *  Selalu melampirkan req.rbac = { isOwner, hasAdministrator,
++ *  permissions(Set), roles, power } sehingga controller juga bisa
++ *  memakai permission granular.
+  */
+ const workspaceMember = (...roles) => {
+   const allowedRoles =
+@@ -18,40 +66,57 @@ const workspaceMember = (...roles) => {
+ 
+   return async (req, res, next) => {
+     try {
+-      const workspaceId = req.params.id || req.params.workspaceId;
+-      const userId = req.user.id;
+-
+-      if (!workspaceId) {
+-        return next(new AppError("Workspace ID diperlukan", 400));
++      const { membership, rbac } = await loadContext(req);
++
++      // Cek role legacy jika ada batasan — dengan bypass dinamis:
++      // owner workspace atau pemegang permission "administrator" selalu lolos.
++      if (
++        allowedRoles.length > 0 &&
++        !allowedRoles.includes(membership.role) &&
++        !rbac.isOwner &&
++        !rbac.hasAdministrator
++      ) {
++        return next(
++          new AppError("Kamu tidak memiliki izin untuk aksi ini", 403),
++        );
+       }
+ 
+-      // Cek workspace exists
+-      const workspace = await Workspace.findById(workspaceId);
+-      if (!workspace) {
+-        return next(new AppError("Workspace tidak ditemukan", 404));
+-      }
++      next();
++    } catch (error) {
++      next(error);
++    }
++  };
++};
+ 
+-      // Cek membership
+-      const membership = await WorkspaceMember.findMembership(
+-        workspaceId,
+-        userId,
+-      );
++const requireRole = workspaceMember;
+ 
+-      if (!membership) {
+-        return next(new AppError("Kamu bukan member workspace ini", 403));
+-      }
++/**
++ * ──────────────────────────────────────────────────────────────
++ *  Middleware: Verifikasi permission granular (RBAC dinamis)
++ *
++ *  @param {string} permission - key permission (lihat config/permissions.js)
++ *
++ *  Lolos jika salah satu dari:
++ *    - user adalah owner workspace (akses penuh implisit)
++ *    - user memegang permission "administrator" (bypass ala Discord)
++ *    - permission key ada di union permission user
++ *      (@everyone + role yang dimiliki + preset role lama)
++ */
++const requirePermission = (permission) => {
++  if (!isValidPermissionKey(permission)) {
++    throw new Error(`Permission tidak dikenal: ${permission}`);
++  }
+ 
+-      // Cek role jika ada batasan
+-      if (allowedRoles.length > 0 && !allowedRoles.includes(membership.role)) {
++  return async (req, res, next) => {
++    try {
++      const { rbac } = await loadContext(req);
++
++      if (!rbacService.hasPermission(rbac, permission)) {
+         return next(
+           new AppError("Kamu tidak memiliki izin untuk aksi ini", 403),
+         );
+       }
+ 
+-      // Attach ke request untuk dipakai di controller
+-      req.workspace = workspace;
+-      req.workspaceMember = membership;
+-
+       next();
+     } catch (error) {
+       next(error);
+@@ -59,17 +124,20 @@ const workspaceMember = (...roles) => {
+   };
+ };
+ 
+-const requireRole = workspaceMember;
+-
+ /**
+- * Middleware: Verifikasi user bisa manage member target
+- * Owner bisa manage siapa saja (kecuali diri sendiri untuk remove)
+- * Admin bisa manage Member dan Guest
++ * ──────────────────────────────────────────────────────────────
++ *  Middleware: Verifikasi user bisa manage member target.
++ *
++ *  Aturan hierarki (ala Discord):
++ *    - Hanya boleh mengelola member dengan kekuatan LEBIH RENDAH
++ *      daripada diri sendiri (owner bypass & selalu tertinggi).
++ *    - Role lama dipetakan ke kekuatan virtual:
++ *      guest(0) < member(10) < role-custom(1..N) < admin(1000) < owner(∞)
+  */
+ const canManageMember = async (req, res, next) => {
+   try {
+     const { userId: targetUserId } = req.params;
+-    const actorMembership = req.workspaceMember;
++    const actorRbac = req.rbac;
+ 
+     if (!targetUserId) {
+       return next(new AppError("User ID target diperlukan", 400));
+@@ -80,29 +148,36 @@ const canManageMember = async (req, res, next) => {
+       req.workspace._id,
+       targetUserId,
+     );
+-
+     if (!targetMembership) {
+       return next(new AppError("User bukan member workspace ini", 404));
+     }
+ 
+-    const actorLevel = WorkspaceMember.getRoleLevel(actorMembership.role);
+-    const targetLevel = WorkspaceMember.getRoleLevel(targetMembership.role);
++    const targetRbac = await rbacService.resolveMemberContext(
++      req.workspace,
++      targetMembership,
++    );
+ 
+-    // Admin tidak bisa manage Owner atau sesama Admin
+-    if (actorMembership.role === "admin" && targetLevel >= actorLevel) {
++    // Tidak boleh mengelola member dengan kekuatan setara / lebih tinggi
++    if (actorRbac.power <= targetRbac.power) {
+       return next(
+         new AppError(
+-          "Kamu tidak bisa mengelola user dengan role yang sama atau lebih tinggi",
++          "Kamu tidak bisa mengelola member dengan hierarki setara atau lebih tinggi",
+           403,
+         ),
+       );
+     }
+ 
+     req.targetMembership = targetMembership;
++    req.targetRbac = targetRbac;
+     next();
+   } catch (error) {
+     next(error);
+   }
+ };
+ 
+-module.exports = { workspaceMember, requireRole, canManageMember };
++module.exports = {
++  workspaceMember,
++  requireRole,
++  requirePermission,
++  canManageMember,
++};
+diff --git a/server/src/models/WorkspaceMember.js b/server/src/models/WorkspaceMember.js
+index e0dea81..d97f722 100644
+--- a/server/src/models/WorkspaceMember.js
++++ b/server/src/models/WorkspaceMember.js
+@@ -32,6 +32,13 @@ const workspaceMemberSchema = new mongoose.Schema(
+       ref: "User",
+       default: null,
+     },
++    // ── Role dinamis (RBAC ala Discord) ──
++    // Role default (@everyone) TIDAK disimpan di sini — ia otomatis
++    // berlaku ke semua member saat resolusi permission dilakukan.
++    roles: {
++      type: [{ type: mongoose.Schema.Types.ObjectId, ref: "WorkspaceRole" }],
++      default: [],
++    },
+   },
+   {
+     timestamps: true,
+diff --git a/server/src/models/WorkspaceRole.js b/server/src/models/WorkspaceRole.js
+new file mode 100644
+index 0000000..c689e10
+--- /dev/null
++++ b/server/src/models/WorkspaceRole.js
+@@ -0,0 +1,152 @@
++const mongoose = require("mongoose");
++const { ALL_PERMISSION_KEYS } = require("../config/permissions");
++
++/**
++ * ──────────────────────────────────────────────────────────────
++ *  WorkspaceRole — role dinamis ala Discord
++ * ──────────────────────────────────────────────────────────────
++ *  - name        : nama role (unik per workspace, case-insensitive)
++ *  - color       : warna role ala Discord (hex)
++ *  - position    : hierarki — makin tinggi makin berkuasa
++ *  - permissions : daftar key permission yang di-grant (union saat dicek)
++ *  - isDefaultRole : role "@everyone" — otomatis berlaku ke semua member
++ *  - isSystem   : role sistem (tidak bisa dihapus)
++ */
++const workspaceRoleSchema = new mongoose.Schema(
++  {
++    workspaceId: {
++      type: mongoose.Schema.Types.ObjectId,
++      ref: "Workspace",
++      required: true,
++    },
++    name: {
++      type: String,
++      required: [true, "Nama role harus diisi"],
++      trim: true,
++      minlength: [1, "Nama role minimal 1 karakter"],
++      maxlength: [50, "Nama role maksimal 50 karakter"],
++      set: (v) => (typeof v === "string" ? v.trim() : v),
++    },
++    nameLower: {
++      type: String,
++      default: "",
++      select: false,
++    },
++    color: {
++      type: String,
++      default: "#99AAB5", // abu-abu Discord
++      match: [/^#([0-9A-Fa-f]{6})$/, "Format warna harus hex (contoh: #FF5733)"],
++    },
++    position: {
++      type: Number,
++      required: true,
++      default: 1,
++      min: [0, "Posisi role tidak boleh negatif"],
++    },
++    permissions: {
++      type: [String],
++      default: [],
++      enum: {
++        values: ALL_PERMISSION_KEYS,
++        message: "Permission tidak dikenal",
++      },
++    },
++    isDefaultRole: {
++      type: Boolean,
++      default: false,
++    },
++    isSystem: {
++      type: Boolean,
++      default: false,
++    },
++    createdBy: {
++      type: mongoose.Schema.Types.ObjectId,
++      ref: "User",
++      default: null,
++    },
++  },
++  {
++    timestamps: true,
++  },
++);
++
++// Nama role unik per workspace (case-insensitive)
++workspaceRoleSchema.index(
++  { workspaceId: 1, nameLower: 1 },
++  { unique: true },
++);
++// Query list role per workspace, urut posisi
++workspaceRoleSchema.index({ workspaceId: 1, position: -1 });
++
++// ── Hooks ────────────────────────────────────────────────────
++workspaceRoleSchema.pre("save", function (next) {
++  if (typeof this.name === "string") {
++    this.nameLower = this.name.toLowerCase();
++  }
++  next();
++});
++
++workspaceRoleSchema.pre("findOneAndUpdate", function (next) {
++  const update = this.getUpdate();
++  const name =
++    (update.$set && update.$set.name) ||
++    (typeof update.name === "string" ? update.name : null);
++  if (name) {
++    if (typeof update.$set === "object" && update.$set !== null) {
++      update.$set.nameLower = name.toLowerCase();
++    } else if (update.$set === undefined) {
++      update.nameLower = name.toLowerCase();
++    }
++  }
++  next();
++});
++
++// ── Statics ──────────────────────────────────────────────────
++
++/**
++ * Ambil role default (@everyone) workspace — buat jika belum ada.
++ * Idempotent & aman dipanggil dari mana pun (lazim dipanggil di resolver).
++ */
++workspaceRoleSchema.statics.ensureDefaultRole = async function (
++  workspaceId,
++) {
++  const existing = await this.findOne({
++    workspaceId,
++    isDefaultRole: true,
++  });
++  if (existing) return existing;
++
++  const { BASELINE_PERMISSIONS } = require("../config/permissions");
++  try {
++    return await this.create({
++      workspaceId,
++      name: "@everyone",
++      nameLower: "@everyone",
++      color: "#99AAB5",
++      position: 0,
++      permissions: [...BASELINE_PERMISSIONS],
++      isDefaultRole: true,
++      isSystem: true,
++    });
++  } catch (err) {
++    // Race condition (dibuat bersamaan oleh request lain) → ambil yang ada
++    if (err.code === 11000) {
++      return this.findOne({ workspaceId, isDefaultRole: true });
++    }
++    throw err;
++  }
++};
++
++/**
++ * List semua role workspace (termasuk default) — urut posisi turun.
++ */
++workspaceRoleSchema.statics.listByWorkspace = async function (
++  workspaceId,
++) {
++  return this.find({ workspaceId }).sort({
++    position: -1,
++    createdAt: 1,
++  });
++};
++
++module.exports = mongoose.model("WorkspaceRole", workspaceRoleSchema);
+diff --git a/server/src/routes/board.routes.js b/server/src/routes/board.routes.js
+index b4ddc4f..976250d 100644
+--- a/server/src/routes/board.routes.js
++++ b/server/src/routes/board.routes.js
+@@ -2,7 +2,7 @@ const express = require("express");
+ const router = express.Router({ mergeParams: true });
+ const boardController = require("../controllers/board.controller");
+ const auth = require("../middlewares/auth");
+-const { workspaceMember } = require("../middlewares/rbac");
++const { workspaceMember, requirePermission } = require("../middlewares/rbac");
+ 
+ // Semua route memerlukan autentikasi + membership workspace
+ router.use(auth);
+@@ -11,7 +11,7 @@ router.use(auth);
+ router.get("/", workspaceMember(), boardController.listBoards);
+ router.post(
+   "/",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("createBoard"),
+   boardController.createBoard,
+ );
+ 
+@@ -19,53 +19,53 @@ router.post(
+ router.get("/:boardId", workspaceMember(), boardController.getBoard);
+ router.put(
+   "/:boardId",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageBoards"),
+   boardController.updateBoard,
+ );
+ router.delete(
+   "/:boardId",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageBoards"),
+   boardController.deleteBoard,
+ );
+ 
+ // ── Board Duplicate ─────────────────────────────────
+ router.post(
+   "/:boardId/duplicate",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("createBoard"),
+   boardController.duplicateBoard,
+ );
+ 
+ // ── Widgets ─────────────────────────────────────────
+ router.post(
+   "/:boardId/widgets",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageBoards"),
+   boardController.addWidget,
+ );
+ router.put(
+   "/:boardId/widgets/:widgetId",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageBoards"),
+   boardController.updateWidget,
+ );
+ router.delete(
+   "/:boardId/widgets/:widgetId",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageBoards"),
+   boardController.deleteWidget,
+ );
+ 
+ // ── Connections ─────────────────────────────────────
+ router.post(
+   "/:boardId/connections",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageBoards"),
+   boardController.addConnection,
+ );
+ router.put(
+   "/:boardId/connections/:connId",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageBoards"),
+   boardController.updateConnection,
+ );
+ router.delete(
+   "/:boardId/connections/:connId",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageBoards"),
+   boardController.deleteConnection,
+ );
+ 
+diff --git a/server/src/routes/divisionCash.routes.js b/server/src/routes/divisionCash.routes.js
+index 409dbe7..16a5567 100644
+--- a/server/src/routes/divisionCash.routes.js
++++ b/server/src/routes/divisionCash.routes.js
+@@ -2,14 +2,14 @@ const express = require("express");
+ const router = express.Router({ mergeParams: true });
+ const divisionCashController = require("../controllers/divisionCash.controller");
+ const auth = require("../middlewares/auth");
+-const { workspaceMember } = require("../middlewares/rbac");
++const { workspaceMember, requirePermission } = require("../middlewares/rbac");
+ 
+ router.use(auth);
+ 
+ // Cash transactions
+ router.get("/", workspaceMember(), divisionCashController.getCashSummaryAndList);
+-router.post("/", workspaceMember(), divisionCashController.createTransaction);
+-router.put("/:transactionId", workspaceMember(), divisionCashController.updateTransaction);
+-router.delete("/:transactionId", workspaceMember(), divisionCashController.deleteTransaction);
++router.post("/", requirePermission("manageDivisionFinance"), divisionCashController.createTransaction);
++router.put("/:transactionId", requirePermission("manageDivisionFinance"), divisionCashController.updateTransaction);
++router.delete("/:transactionId", requirePermission("manageDivisionFinance"), divisionCashController.deleteTransaction);
+ 
+ module.exports = router;
+diff --git a/server/src/routes/divisionCongregant.routes.js b/server/src/routes/divisionCongregant.routes.js
+index 49dc69d..ef67ab5 100644
+--- a/server/src/routes/divisionCongregant.routes.js
++++ b/server/src/routes/divisionCongregant.routes.js
+@@ -2,13 +2,13 @@ const express = require("express");
+ const router = express.Router({ mergeParams: true });
+ const divisionCongregantController = require("../controllers/divisionCongregant.controller");
+ const auth = require("../middlewares/auth");
+-const { workspaceMember } = require("../middlewares/rbac");
++const { workspaceMember, requirePermission } = require("../middlewares/rbac");
+ 
+ router.use(auth);
+ 
+ router.get("/", workspaceMember(), divisionCongregantController.listCongregants);
+-router.post("/", workspaceMember(), divisionCongregantController.createCongregant);
+-router.put("/:congregantId", workspaceMember(), divisionCongregantController.updateCongregant);
+-router.delete("/:congregantId", workspaceMember(), divisionCongregantController.deleteCongregant);
++router.post("/", requirePermission("manageDivisionFinance"), divisionCongregantController.createCongregant);
++router.put("/:congregantId", requirePermission("manageDivisionFinance"), divisionCongregantController.updateCongregant);
++router.delete("/:congregantId", requirePermission("manageDivisionFinance"), divisionCongregantController.deleteCongregant);
+ 
+ module.exports = router;
+diff --git a/server/src/routes/divisionInfaq.routes.js b/server/src/routes/divisionInfaq.routes.js
+index 49859e8..6de49bf 100644
+--- a/server/src/routes/divisionInfaq.routes.js
++++ b/server/src/routes/divisionInfaq.routes.js
+@@ -2,11 +2,11 @@ const express = require("express");
+ const router = express.Router({ mergeParams: true });
+ const divisionInfaqController = require("../controllers/divisionInfaq.controller");
+ const auth = require("../middlewares/auth");
+-const { workspaceMember } = require("../middlewares/rbac");
++const { workspaceMember, requirePermission } = require("../middlewares/rbac");
+ 
+ router.use(auth);
+ 
+ router.get("/", workspaceMember(), divisionInfaqController.getInfaqRecords);
+-router.post("/", workspaceMember(), divisionInfaqController.recordInfaq);
++router.post("/", requirePermission("manageDivisionFinance"), divisionInfaqController.recordInfaq);
+ 
+ module.exports = router;
+diff --git a/server/src/routes/divisionIssue.routes.js b/server/src/routes/divisionIssue.routes.js
+index 1093856..9650f99 100644
+--- a/server/src/routes/divisionIssue.routes.js
++++ b/server/src/routes/divisionIssue.routes.js
+@@ -2,13 +2,13 @@ const express = require("express");
+ const router = express.Router({ mergeParams: true });
+ const divisionIssueController = require("../controllers/divisionIssue.controller");
+ const auth = require("../middlewares/auth");
+-const { workspaceMember } = require("../middlewares/rbac");
++const { workspaceMember, requirePermission } = require("../middlewares/rbac");
+ 
+ router.use(auth);
+ 
+ router.get("/", workspaceMember(), divisionIssueController.listIssues);
+-router.post("/", workspaceMember(), divisionIssueController.createIssue);
+-router.put("/:issueId", workspaceMember(), divisionIssueController.updateIssue);
+-router.delete("/:issueId", workspaceMember(), divisionIssueController.deleteIssue);
++router.post("/", requirePermission("manageDivisionFinance"), divisionIssueController.createIssue);
++router.put("/:issueId", requirePermission("manageDivisionFinance"), divisionIssueController.updateIssue);
++router.delete("/:issueId", requirePermission("manageDivisionFinance"), divisionIssueController.deleteIssue);
+ 
+ module.exports = router;
+diff --git a/server/src/routes/divisionMonthlyReport.routes.js b/server/src/routes/divisionMonthlyReport.routes.js
+index c19b632..cef00f1 100644
+--- a/server/src/routes/divisionMonthlyReport.routes.js
++++ b/server/src/routes/divisionMonthlyReport.routes.js
+@@ -2,13 +2,13 @@ const express = require("express");
+ const router = express.Router({ mergeParams: true });
+ const divisionMonthlyReportController = require("../controllers/divisionMonthlyReport.controller");
+ const auth = require("../middlewares/auth");
+-const { workspaceMember } = require("../middlewares/rbac");
++const { workspaceMember, requirePermission } = require("../middlewares/rbac");
+ 
+ router.use(auth);
+ 
+ router.get("/", workspaceMember(), divisionMonthlyReportController.listMonthlyReports);
+-router.post("/", workspaceMember(), divisionMonthlyReportController.createMonthlyReport);
++router.post("/", requirePermission("manageDivisionFinance"), divisionMonthlyReportController.createMonthlyReport);
+ router.get("/:reportId", workspaceMember(), divisionMonthlyReportController.getMonthlyReport);
+-router.delete("/:reportId", workspaceMember(), divisionMonthlyReportController.deleteMonthlyReport);
++router.delete("/:reportId", requirePermission("manageDivisionFinance"), divisionMonthlyReportController.deleteMonthlyReport);
+ 
+ module.exports = router;
+diff --git a/server/src/routes/event.routes.js b/server/src/routes/event.routes.js
+index 2e8b435..3406035 100644
+--- a/server/src/routes/event.routes.js
++++ b/server/src/routes/event.routes.js
+@@ -2,7 +2,7 @@ const express = require("express");
+ const router = express.Router({ mergeParams: true });
+ const eventController = require("../controllers/event.controller");
+ const auth = require("../middlewares/auth");
+-const { workspaceMember } = require("../middlewares/rbac");
++const { workspaceMember, requirePermission } = require("../middlewares/rbac");
+ 
+ // Semua route memerlukan autentikasi + membership workspace
+ router.use(auth);
+@@ -11,7 +11,7 @@ router.use(auth);
+ router.get("/", workspaceMember(), eventController.listEvents);
+ router.post(
+   "/",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("createEvent"),
+   eventController.createEvent,
+ );
+ 
+@@ -19,12 +19,12 @@ router.post(
+ router.get("/:eventId", workspaceMember(), eventController.getEvent);
+ router.put(
+   "/:eventId",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageEvents"),
+   eventController.updateEvent,
+ );
+ router.delete(
+   "/:eventId",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageEvents"),
+   eventController.deleteEvent,
+ );
+ 
+@@ -32,7 +32,7 @@ router.delete(
+ router.get("/:eventId/tasks", workspaceMember(), eventController.getEventTasks);
+ router.post(
+   "/:eventId/google-sheet",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageEvents"),
+   eventController.createEventGoogleSpreadsheet
+ );
+ 
+diff --git a/server/src/routes/eventDivision.routes.js b/server/src/routes/eventDivision.routes.js
+index 407de95..2ed100c 100644
+--- a/server/src/routes/eventDivision.routes.js
++++ b/server/src/routes/eventDivision.routes.js
+@@ -2,7 +2,7 @@ const express = require("express");
+ const router = express.Router({ mergeParams: true });
+ const divisionController = require("../controllers/eventDivision.controller");
+ const auth = require("../middlewares/auth");
+-const { workspaceMember } = require("../middlewares/rbac");
++const { workspaceMember, requirePermission } = require("../middlewares/rbac");
+ 
+ router.use(auth);
+ 
+@@ -10,43 +10,43 @@ router.use(auth);
+ router.get("/", workspaceMember(), divisionController.listDivisions);
+ router.post(
+   "/",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageDivisions"),
+   divisionController.createDivision,
+ );
+ 
+ // ── Division detail ─────────────────────────────────
+ router.put(
+   "/:divisionId",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageDivisions"),
+   divisionController.updateDivision,
+ );
+ router.delete(
+   "/:divisionId",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageDivisions"),
+   divisionController.deleteDivision,
+ );
+ 
+ // ── Division members ────────────────────────────────
+ router.post(
+   "/:divisionId/members",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageDivisions"),
+   divisionController.addMember,
+ );
+ router.put(
+   "/:divisionId/members/:userId",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageDivisions"),
+   divisionController.updateMemberRole,
+ );
+ router.delete(
+   "/:divisionId/members/:userId",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageDivisions"),
+   divisionController.removeMember,
+ );
+ 
+ // ── Move member between divisions ───────────────────
+ router.post(
+   "/:divisionId/members/:userId/move",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageDivisions"),
+   divisionController.moveMember,
+ );
+ 
+diff --git a/server/src/routes/eventNote.routes.js b/server/src/routes/eventNote.routes.js
+index 0c5140c..75e40e5 100644
+--- a/server/src/routes/eventNote.routes.js
++++ b/server/src/routes/eventNote.routes.js
+@@ -2,26 +2,26 @@ const express = require("express");
+ const router = express.Router({ mergeParams: true });
+ const eventNoteController = require("../controllers/eventNote.controller");
+ const auth = require("../middlewares/auth");
+-const { workspaceMember } = require("../middlewares/rbac");
++const { workspaceMember, requirePermission } = require("../middlewares/rbac");
+ 
+ router.use(auth);
+ 
+ router.get("/", workspaceMember(), eventNoteController.listNotes);
+ router.post(
+   "/",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageEvents"),
+   eventNoteController.createNote,
+ );
+ 
+ router.get("/:noteId", workspaceMember(), eventNoteController.getNote);
+ router.put(
+   "/:noteId",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageEvents"),
+   eventNoteController.updateNote,
+ );
+ router.delete(
+   "/:noteId",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageEvents"),
+   eventNoteController.deleteNote,
+ );
+ 
+diff --git a/server/src/routes/eventPipeline.routes.js b/server/src/routes/eventPipeline.routes.js
+index ae14415..3df6052 100644
+--- a/server/src/routes/eventPipeline.routes.js
++++ b/server/src/routes/eventPipeline.routes.js
+@@ -2,7 +2,7 @@ const express = require("express");
+ const router = express.Router({ mergeParams: true });
+ const pipelineController = require("../controllers/eventPipeline.controller");
+ const auth = require("../middlewares/auth");
+-const { workspaceMember } = require("../middlewares/rbac");
++const { workspaceMember, requirePermission } = require("../middlewares/rbac");
+ 
+ router.use(auth);
+ 
+@@ -10,19 +10,19 @@ router.get("/", workspaceMember(), pipelineController.listPipeline);
+ 
+ router.post(
+   "/tasks",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("createTask"),
+   pipelineController.createPipelineTask,
+ );
+ 
+ router.post(
+   "/apply-template",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageEvents"),
+   pipelineController.applyTemplate,
+ );
+ 
+ router.post(
+   "/save-as-template",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageEvents"),
+   pipelineController.saveAsTemplate,
+ );
+ 
+diff --git a/server/src/routes/export.routes.js b/server/src/routes/export.routes.js
+index a5a0701..f7bb8fd 100644
+--- a/server/src/routes/export.routes.js
++++ b/server/src/routes/export.routes.js
+@@ -2,19 +2,19 @@ const express = require("express");
+ const router = express.Router({ mergeParams: true });
+ const exportController = require("../controllers/export.controller");
+ const auth = require("../middlewares/auth");
+-const { workspaceMember } = require("../middlewares/rbac");
++const { requirePermission } = require("../middlewares/rbac");
+ 
+ // All routes require authentication + workspace membership
+ router.use(auth);
+ 
+-const canView = workspaceMember();
++const canExport = requirePermission("exportData");
+ 
+ // ── Task Exports ────────────────────────────────────
+-router.post("/tasks/csv", canView, exportController.exportTaskCSV);
+-router.post("/tasks/xlsx", canView, exportController.exportTaskXLSX);
+-router.post("/tasks/pdf", canView, exportController.exportTaskPDF);
++router.post("/tasks/csv", canExport, exportController.exportTaskCSV);
++router.post("/tasks/xlsx", canExport, exportController.exportTaskXLSX);
++router.post("/tasks/pdf", canExport, exportController.exportTaskPDF);
+ 
+ // ── Event Exports ───────────────────────────────────
+-router.post("/events/:eventId/pdf", canView, exportController.exportEventPDF);
++router.post("/events/:eventId/pdf", canExport, exportController.exportEventPDF);
+ 
+ module.exports = router;
+diff --git a/server/src/routes/idea.routes.js b/server/src/routes/idea.routes.js
+index 4bc1014..daad6d0 100644
+--- a/server/src/routes/idea.routes.js
++++ b/server/src/routes/idea.routes.js
+@@ -2,7 +2,7 @@ const express = require("express");
+ const router = express.Router({ mergeParams: true });
+ const ideaController = require("../controllers/idea.controller");
+ const auth = require("../middlewares/auth");
+-const { workspaceMember } = require("../middlewares/rbac");
++const { workspaceMember, requirePermission } = require("../middlewares/rbac");
+ 
+ // Semua route memerlukan autentikasi + membership workspace
+ router.use(auth);
+@@ -11,7 +11,7 @@ router.use(auth);
+ router.get("/", workspaceMember(), ideaController.listIdeas);
+ router.post(
+   "/",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("createIdea"),
+   ideaController.createIdea,
+ );
+ 
+@@ -19,12 +19,12 @@ router.post(
+ router.get("/:ideaId", workspaceMember(), ideaController.getIdea);
+ router.put(
+   "/:ideaId",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageIdeas"),
+   ideaController.updateIdea,
+ );
+ router.delete(
+   "/:ideaId",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageIdeas"),
+   ideaController.deleteIdea,
+ );
+ 
+diff --git a/server/src/routes/label.routes.js b/server/src/routes/label.routes.js
+index 96d4ec2..1b0c81b 100644
+--- a/server/src/routes/label.routes.js
++++ b/server/src/routes/label.routes.js
+@@ -2,7 +2,7 @@ const express = require("express");
+ const router = express.Router({ mergeParams: true });
+ const labelController = require("../controllers/label.controller");
+ const auth = require("../middlewares/auth");
+-const { workspaceMember } = require("../middlewares/rbac");
++const { workspaceMember, requirePermission } = require("../middlewares/rbac");
+ 
+ // Semua route memerlukan autentikasi + membership workspace
+ router.use(auth);
+@@ -11,19 +11,19 @@ router.use(auth);
+ router.get("/", workspaceMember(), labelController.listLabels);
+ router.post(
+   "/",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("createLabels"),
+   labelController.createLabel,
+ );
+ 
+ // ── Update & Delete ─────────────────────────────────
+ router.put(
+   "/:labelId",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("createLabels"),
+   labelController.updateLabel,
+ );
+ router.delete(
+   "/:labelId",
+-  workspaceMember("owner", "admin"),
++  requirePermission("manageLabels"),
+   labelController.deleteLabel,
+ );
+ 
+diff --git a/server/src/routes/pipelineTemplate.routes.js b/server/src/routes/pipelineTemplate.routes.js
+index 74adeb5..ac0afee 100644
+--- a/server/src/routes/pipelineTemplate.routes.js
++++ b/server/src/routes/pipelineTemplate.routes.js
+@@ -2,7 +2,7 @@ const express = require("express");
+ const router = express.Router({ mergeParams: true });
+ const templateController = require("../controllers/pipelineTemplate.controller");
+ const auth = require("../middlewares/auth");
+-const { workspaceMember } = require("../middlewares/rbac");
++const { workspaceMember, requirePermission } = require("../middlewares/rbac");
+ 
+ router.use(auth);
+ 
+@@ -10,7 +10,7 @@ router.get("/", workspaceMember(), templateController.listTemplates);
+ 
+ router.put(
+   "/:templateId",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageEvents"),
+   templateController.updateTemplate,
+ );
+ 
+diff --git a/server/src/routes/spreadsheet.routes.js b/server/src/routes/spreadsheet.routes.js
+index b5c0d7a..a1e54a3 100644
+--- a/server/src/routes/spreadsheet.routes.js
++++ b/server/src/routes/spreadsheet.routes.js
+@@ -1,10 +1,10 @@
+ const express = require("express");
+ const router = express.Router({ mergeParams: true });
+ const spreadsheetController = require("../controllers/spreadsheet.controller");
+-const { workspaceMember } = require("../middlewares/rbac");
++const { workspaceMember, requirePermission } = require("../middlewares/rbac");
+ 
+ // All routes already have auth middleware from parent (event.routes.js)
+-const canEdit = workspaceMember("owner", "admin", "member");
++const canEdit = requirePermission("manageSpreadsheets");
+ const canView = workspaceMember();
+ 
+ // ── Workbook (FortuneSheet op-based) ─────────────
+diff --git a/server/src/routes/task.routes.js b/server/src/routes/task.routes.js
+index ad3277f..517d54c 100644
+--- a/server/src/routes/task.routes.js
++++ b/server/src/routes/task.routes.js
+@@ -2,7 +2,7 @@ const express = require("express");
+ const router = express.Router({ mergeParams: true });
+ const taskController = require("../controllers/task.controller");
+ const auth = require("../middlewares/auth");
+-const { workspaceMember } = require("../middlewares/rbac");
++const { workspaceMember, requirePermission } = require("../middlewares/rbac");
+ const { handleUpload } = require("../middlewares/upload");
+ 
+ // Semua route memerlukan autentikasi + membership workspace
+@@ -13,14 +13,14 @@ router.use(auth);
+ router.get("/", workspaceMember(), taskController.listTasks);
+ router.post(
+   "/",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("createTask"),
+   taskController.createTask,
+ );
+ 
+ // ── Bulk archive done ───────────────────────────────
+ router.post(
+   "/archive-done",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageTasks"),
+   taskController.bulkArchiveDone,
+ );
+ 
+@@ -28,49 +28,49 @@ router.post(
+ router.get("/:taskId", workspaceMember(), taskController.getTask);
+ router.put(
+   "/:taskId",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageTasks"),
+   taskController.updateTask,
+ );
+ router.delete(
+   "/:taskId",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageTasks"),
+   taskController.deleteTask,
+ );
+ 
+ // ── Archive / Unarchive ─────────────────────────────
+ router.post(
+   "/:taskId/archive",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageTasks"),
+   taskController.archiveTask,
+ );
+ router.post(
+   "/:taskId/unarchive",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageTasks"),
+   taskController.unarchiveTask,
+ );
+ 
+ // ── Watch / Unwatch ─────────────────────────────────
+ router.post(
+   "/:taskId/watch",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("viewTasks"),
+   taskController.watchTask,
+ );
+ router.delete(
+   "/:taskId/watch",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("viewTasks"),
+   taskController.unwatchTask,
+ );
+ 
+ // ── Attachments ─────────────────────────────────────
+ router.post(
+   "/:taskId/attachments",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageTasks"),
+   handleUpload,
+   taskController.uploadAttachment,
+ );
+ router.delete(
+   "/:taskId/attachments/:attachmentId",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageTasks"),
+   taskController.deleteAttachment,
+ );
+ 
+diff --git a/server/src/routes/whatsapp.routes.js b/server/src/routes/whatsapp.routes.js
+index 1722e25..7a0f662 100644
+--- a/server/src/routes/whatsapp.routes.js
++++ b/server/src/routes/whatsapp.routes.js
+@@ -2,11 +2,11 @@ const express = require("express");
+ const router = express.Router({ mergeParams: true });
+ const whatsappController = require("../controllers/whatsapp.controller");
+ const auth = require("../middlewares/auth");
+-const { workspaceMember } = require("../middlewares/rbac");
++const { requirePermission } = require("../middlewares/rbac");
+ 
+ // Semua endpoint admin WhatsApp butuh autentikasi global dan status owner di workspace
+ router.use(auth);
+-router.use(workspaceMember("owner"));
++router.use(requirePermission("manageIntegrations"));
+ 
+ // GET /api/workspaces/:id/whatsapp/status
+ router.get("/status", whatsappController.getStatus);
+diff --git a/server/src/routes/workspace.routes.js b/server/src/routes/workspace.routes.js
+index 59b007f..fd6113a 100644
+--- a/server/src/routes/workspace.routes.js
++++ b/server/src/routes/workspace.routes.js
+@@ -2,7 +2,11 @@ const express = require("express");
+ const router = express.Router();
+ const workspaceController = require("../controllers/workspace.controller");
+ const auth = require("../middlewares/auth");
+-const { workspaceMember, canManageMember } = require("../middlewares/rbac");
++const {
++  workspaceMember,
++  requirePermission,
++  canManageMember,
++} = require("../middlewares/rbac");
+ 
+ // Semua route memerlukan autentikasi
+ router.use(auth);
+@@ -19,24 +23,24 @@ router.post("/join/:inviteCode", workspaceController.joinViaLink);
+ router.get("/:id", workspaceMember(), workspaceController.getWorkspace);
+ router.put(
+   "/:id",
+-  workspaceMember("owner", "admin"),
++  requirePermission("manageWorkspace"),
+   workspaceController.updateWorkspace,
+ );
+ router.delete(
+   "/:id",
+-  workspaceMember("owner"),
++  requirePermission("deleteWorkspace"),
+   workspaceController.deleteWorkspace,
+ );
+ 
+ // ── Archive / Unarchive ─────────────────────────────────
+ router.post(
+   "/:id/archive",
+-  workspaceMember("owner", "admin"),
++  requirePermission("archiveWorkspace"),
+   workspaceController.archiveWorkspace,
+ );
+ router.post(
+   "/:id/unarchive",
+-  workspaceMember("owner", "admin"),
++  requirePermission("archiveWorkspace"),
+   workspaceController.unarchiveWorkspace,
+ );
+ 
+@@ -51,12 +55,12 @@ router.get("/:id/members", workspaceMember(), workspaceController.listMembers);
+ // ── Invite ──────────────────────────────────────────────
+ router.post(
+   "/:id/invite",
+-  workspaceMember("owner", "admin"),
++  requirePermission("inviteMembers"),
+   workspaceController.inviteMembers,
+ );
+ router.post(
+   "/:id/invite-link/regenerate",
+-  workspaceMember("owner", "admin"),
++  requirePermission("inviteMembers"),
+   workspaceController.regenerateInviteLink,
+ );
+ 
+@@ -75,13 +79,13 @@ router.get(
+ // ── Member management ───────────────────────────────────
+ router.put(
+   "/:id/members/:userId/role",
+-  workspaceMember("owner", "admin"),
++  requirePermission("manageMembers"),
+   canManageMember,
+   workspaceController.changeMemberRole,
+ );
+ router.delete(
+   "/:id/members/:userId",
+-  workspaceMember("owner", "admin"),
++  requirePermission("manageMembers"),
+   canManageMember,
+   workspaceController.removeMember,
+ );
+@@ -94,7 +98,7 @@ router.post(
+ );
+ router.post(
+   "/:id/transfer-ownership",
+-  workspaceMember("owner"),
++  requirePermission("transferOwnership"),
+   workspaceController.transferOwnership,
+ );
+ 
+diff --git a/server/src/routes/workspaceDivision.routes.js b/server/src/routes/workspaceDivision.routes.js
+index a5440f1..21c38c3 100644
+--- a/server/src/routes/workspaceDivision.routes.js
++++ b/server/src/routes/workspaceDivision.routes.js
+@@ -2,7 +2,7 @@ const express = require("express");
+ const router = express.Router({ mergeParams: true });
+ const divisionController = require("../controllers/workspaceDivision.controller");
+ const auth = require("../middlewares/auth");
+-const { workspaceMember } = require("../middlewares/rbac");
++const { workspaceMember, requirePermission } = require("../middlewares/rbac");
+ 
+ router.use(auth);
+ 
+@@ -10,55 +10,55 @@ router.use(auth);
+ router.get("/", workspaceMember(), divisionController.listDivisions);
+ router.post(
+   "/",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageDivisions"),
+   divisionController.createDivision,
+ );
+ 
+ // ── Division detail ─────────────────────────────────
+ router.put(
+   "/:divisionId",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageDivisions"),
+   divisionController.updateDivision,
+ );
+ router.delete(
+   "/:divisionId",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageDivisions"),
+   divisionController.deleteDivision,
+ );
+ 
+ // ── Division members ────────────────────────────────
+ router.post(
+   "/:divisionId/members",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageDivisions"),
+   divisionController.addMember,
+ );
+ router.put(
+   "/:divisionId/members/:userId",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageDivisions"),
+   divisionController.updateMemberRole,
+ );
+ router.delete(
+   "/:divisionId/members/:userId",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageDivisions"),
+   divisionController.removeMember,
+ );
+ 
+ // ── Move member between divisions ───────────────────
+ router.post(
+   "/:divisionId/members/:userId/move",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageDivisions"),
+   divisionController.moveMember,
+ );
+ 
+ // ── Division Google Spreadsheet ─────────────────────
+ router.post(
+   "/:divisionId/google-sheet",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageDivisions"),
+   divisionController.createDivisionGoogleSpreadsheet,
+ );
+ router.post(
+   "/:divisionId/google-sheet/sync",
+-  workspaceMember("owner", "admin", "member"),
++  requirePermission("manageDivisions"),
+   divisionController.syncDivisionGoogleSpreadsheet,
+ );
+ 
+diff --git a/server/src/routes/workspaceRole.routes.js b/server/src/routes/workspaceRole.routes.js
+new file mode 100644
+index 0000000..b9d34d4
+--- /dev/null
++++ b/server/src/routes/workspaceRole.routes.js
+@@ -0,0 +1,39 @@
++const express = require("express");
++const router = express.Router({ mergeParams: true });
++const roleController = require("../controllers/role.controller");
++const auth = require("../middlewares/auth");
++const { workspaceMember, requirePermission } = require("../middlewares/rbac");
++
++// Semua route memerlukan autentikasi
++router.use(auth);
++
++// ── Katalog permission (lihat oleh semua member) ────────────
++router.get("/catalog", workspaceMember(), roleController.getPermissionCatalog);
++
++// ── Daftar role (lihat oleh semua member, ala Discord) ──────
++router.get("/", workspaceMember(), roleController.listRoles);
++
++// ── CRUD Role — butuh permission "manageRoles" ──────────────
++router.post("/", requirePermission("manageRoles"), roleController.createRole);
++router.put(
++  "/reorder",
++  requirePermission("manageRoles"),
++  roleController.reorderRoles,
++);
++router.put(
++  "/members/:userId",
++  requirePermission("manageRoles"),
++  roleController.setMemberRoles,
++);
++router.put(
++  "/:roleId",
++  requirePermission("manageRoles"),
++  roleController.updateRole,
++);
++router.delete(
++  "/:roleId",
++  requirePermission("manageRoles"),
++  roleController.deleteRole,
++);
++
++module.exports = router;
+diff --git a/server/src/services/rbac.service.js b/server/src/services/rbac.service.js
+new file mode 100644
+index 0000000..0d363aa
+--- /dev/null
++++ b/server/src/services/rbac.service.js
+@@ -0,0 +1,147 @@
++const WorkspaceRole = require("../models/WorkspaceRole");
++const {
++  ALL_PERMISSION_KEYS,
++  LEGACY_PRESETS,
++  LEGACY_POWER,
++} = require("../config/permissions");
++
++/**
++ * ──────────────────────────────────────────────────────────────
++ *  RBAC Service — resolusi permission dinamis ala Discord
++ * ──────────────────────────────────────────────────────────────
++ *  Permission efektif seorang member adalah UNION dari:
++ *    1. Role default "@everyone" (berlaku otomatis ke semua member)
++ *    2. Semua role yang ditugaskan ke member tersebut
++ *    3. Preset role lama (owner/admin/member/guest) — kompatibilitas data lama
++ *
++ *  Owner workspace otom punya SEMUA permission (implisit).
++ *  Permission "administrator" mem-bypass semua pengecekan permission,
++ *  tapi TIDAK mengubah hierarki posisi (persis seperti Discord).
++ */
++
++/**
++ * Resolve konteks RBAC lengkap seorang member.
++ *
++ * @param {Object} workspace  - dokumen Workspace
++ * @param {Object} membership - dokumen WorkspaceMember
++ * @returns {Object} { isOwner, hasAdministrator, permissions(Set),
++ *                      roles(array dokumen), power(Number), topPosition }
++ */
++const resolveMemberContext = async (workspace, membership) => {
++  const workspaceId = workspace._id;
++  const userId = membership.userId.toString();
++  const assignedRoleIds = (membership.roles || []).map((r) => r);
++
++  // Satu query: role default + semua role yang ditugaskan
++  let roleDocs = await WorkspaceRole.find({
++    workspaceId,
++    $or: [
++      { isDefaultRole: true },
++      ...(assignedRoleIds.length > 0
++        ? [{ _id: { $in: assignedRoleIds } }]
++        : []),
++    ],
++  }).lean();
++
++  // Pastikan role default ada (auto-provision saat pertama kali)
++  if (!roleDocs.some((r) => r.isDefaultRole)) {
++    await WorkspaceRole.ensureDefaultRole(workspaceId);
++    roleDocs = await WorkspaceRole.find({
++      workspaceId,
++      $or: [
++        { isDefaultRole: true },
++        ...(assignedRoleIds.length > 0
++          ? [{ _id: { $in: assignedRoleIds } }]
++          : []),
++      ],
++    }).lean();
++  }
++
++  const isOwner =
++    workspace.ownerId?.toString() === userId ||
++    membership.role === "owner";
++
++  // Union permission
++  const permissions = new Set();
++  for (const role of roleDocs) {
++    (role.permissions || []).forEach((p) => permissions.add(p));
++  }
++
++  // Preset legacy — menjaga perilaku lama untuk data yang belum termigrasi
++  const legacyPreset = LEGACY_PRESETS[ membership.role] || [];
++  legacyPreset.forEach((p) => permissions.add(p));
++
++  const hasAdministrator = permissions.has("administrator");
++
++  // Hierarki: kekuatan efektif = max(power role lama, posisi role tertinggi)
++  // Owner = tak terbatas.
++  let power = LEGACY_POWER[ membership.role] ?? 0;
++  let topPosition = null;
++  if (isOwner) {
++    power = Infinity;
++  } else {
++    for (const role of roleDocs) {
++      if (role.isDefaultRole) continue;
++      if (!assignedRoleIds.some((id) => id.toString() === role._id.toString()))
++        continue;
++      if (typeof role.position === "number" && role.position > power) {
++        power = role.position;
++      }
++      if (topPosition === null || role.position > topPosition) {
++        topPosition = role.position;
++      }
++    }
++  }
++
++  return {
++    workspace,
++    membership,
++    isOwner,
++    hasAdministrator,
++    permissions,
++    roles: roleDocs,
++    power,
++    topPosition,
++  };
++};
++
++/**
++ * Cek apakah konteks memiliki permission tertentu.
++ * Owner & administrator selalu lolos.
++ */
++const hasPermission = (ctx, permissionKey) => {
++  if (!ctx) return false;
++  if (ctx.isOwner || ctx.hasAdministrator) return true;
++  return ctx.permissions.has(permissionKey);
++};
++
++/**
++ * Serialize permission efektif menjadi array (untuk response API / client).
++ */
++const getEffectivePermissionList = (ctx) => {
++  if (!ctx) return [];
++  if (ctx.isOwner || ctx.hasAdministrator) {
++    return [...ALL_PERMISSION_KEYS];
++  }
++  return [...ctx.permissions];
++};
++
++/**
++ * Serialize roles untuk response API.
++ */
++const serializeRoles = (roles) =>
++  (roles || []).map((r) => ({
++    _id: r._id,
++    name: r.name,
++    color: r.color,
++    position: r.position,
++    isDefaultRole: r.isDefaultRole,
++    isSystem: r.isSystem,
++  }));
++
++module.exports = {
++  resolveMemberContext,
++  hasPermission,
++  getEffectivePermissionList,
++  serializeRoles,
++};
+-- 
+2.47.3
+

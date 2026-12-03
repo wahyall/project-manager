@@ -96,6 +96,7 @@ export default function EventDetailPage({ params }) {
   // RBAC: Hanya owner, admin, dan ketua divisi terkait yang boleh kelola event
   const canManage = canManageEvent({
     event,
+    workspace: currentWorkspace,
     role: currentWorkspace?.role,
     divisions: scope.divisions,
     userId: user?._id,

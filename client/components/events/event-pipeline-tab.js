@@ -206,6 +206,7 @@ export function EventPipelineTab({
         allDivisions={allDivisions}
         currentUserId={user?._id}
         memberRole={memberRole}
+        memberWorkspace={workspace}
         workspaceId={workspaceId}
         onUpdate={handleUpdateTask}
         onDelete={handleDeleteTask}

@@ -4,6 +4,7 @@ import { use, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useWorkspace } from "@/contexts/workspace-context";
+import { can } from "@/lib/permissions-catalog";
 import api from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -49,8 +50,8 @@ export default function AdminWhatsAppPage({ params }) {
   // Cek otorisasi
   useEffect(() => {
     if (!wsLoading && currentWorkspace) {
-      if (currentWorkspace.role !== "owner") {
-        toast.error("Akses ditolak. Halaman ini hanya untuk Owner workspace.");
+      if (!can(currentWorkspace, "manageIntegrations")) {
+        toast.error("Akses ditolak. Halaman ini butuh permission Kelola Integrasi.");
         router.push(`/workspace/${id}`);
       } else {
         fetchData();

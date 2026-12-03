@@ -63,6 +63,7 @@ export function TaskDetailPanel({
   allDivisions = [],
   currentUserId,
   memberRole = "member",
+  memberWorkspace = null,
   workspaceId,
   onUpdate,
   onDelete,
@@ -179,6 +180,7 @@ export function TaskDetailPanel({
 
   const canManage = canManageTask({
     task,
+    workspace: memberWorkspace,
     role: memberRole,
     divisions: allDivisions?.length ? allDivisions : divisions,
     userId: currentUserId,
@@ -317,6 +319,7 @@ export function TaskDetailPanel({
                       allDivisions={allDivisions}
                       currentUserId={currentUserId}
                       memberRole={memberRole}
+                      memberWorkspace={memberWorkspace}
                       onUpdate={handleUpdate}
                       onWatch={() => onWatch?.(task._id)}
                       onUnwatch={() => onUnwatch?.(task._id)}
